@@ -1,74 +1,22 @@
-from pathlib import Path
+"""A的界面入口。界面通过Workflow发送和读取数据。"""
 
-from agents.demo import ToolRequest
-from evaluation.demo import evaluate_demo
-from workflow.review_task import resume_review_task, run_review_task
+from workflow.engine import Workflow
 
 
-PROJECT_DIR = Path(__file__).resolve().parent
-STATUS_LABELS = {
-    "completed": "完成（已模拟推送）",
-    "rejected": "部分完成（用户拒绝推送）",
-    "cancelled": "部分完成（确认已取消）",
-    "failed": "失败",
-}
+def run(workflow: Workflow) -> int:
+    """接收workflow/engine.py:create_workflow(...)返回的workflow。
 
-
-def read_approval(action: ToolRequest) -> bool | None:
-    print(f"等待确认：是否模拟将 {action.input_path.name} 推送到演示仓库？")
-    while True:
-        try:
-            answer = input("请输入「批准」或「拒绝」：").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\n确认已取消。")
-            return None
-
-        if answer == "批准":
-            return True
-        if answer == "拒绝":
-            return False
-        print("回复无效，任务仍在等待确认。")
-
-
-def main() -> int:
-    print("影评统计 · 协作骨架演示")
-    try:
-        goal = input("请输入任务：").strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\n没有收到任务。")
-        return 2
-
-    if not goal:
-        print("请输入一条任务后再运行。")
-        return 2
-
-    run = run_review_task(
-        goal,
-        sample_path=PROJECT_DIR / "samples" / "reviews.txt",
-        runs_dir=PROJECT_DIR / "runs",
-    )
-    print(f"任务编号：{run.task_id}")
-    print(f"分工：协调 Agent → 分析 Agent（{run.assigned_agent}）")
-    if run.report_path is not None:
-        print(f"报告：{run.report_path}")
-
-    if run.pending_action is not None:
-        answer = read_approval(run.pending_action)
-        resume_review_task(run, approved=answer)
-
-    evaluation = evaluate_demo(run)
-    print(f"任务状态：{STATUS_LABELS[run.status]}")
-    print(f"报告检查：{evaluation.message}")
-    if run.push_receipt is not None:
-        print(f"模拟推送记录：{run.push_receipt}")
-    if run.error is not None:
-        print(f"失败原因：{run.error}")
-    print(f"总耗时（含等待确认）：{run.elapsed_seconds:.3f} 秒")
-
-    if run.status == "failed" or not evaluation.passed:
-        return 1
-    return 0 if run.status == "completed" else 3
+    将creator_id、kind、participants发送到workflow/engine.py:Workflow.open_conversation(...)，接收conversation。
+    将conversation_id、sender_id、text、task_id（可选）发送到workflow/engine.py:Workflow.send_message(...)，接收message。
+    将conversation_id、user_id发送到workflow/engine.py:Workflow.advance_chat(...)，接收新消息messages。
+    将conversation_id、viewer_id发送到workflow/engine.py:Workflow.read_messages(...)，接收可见消息messages。
+    将conversation_id、user_id、goal、coordinator_id发送到workflow/engine.py:Workflow.start_task(...)，接收update。
+    将task_id（来自update.task_id）、user_id发送到workflow/engine.py:Workflow.run_until_blocked(...)，接收update。
+    将用户答复组装为reply（HumanReply），发送到workflow/engine.py:Workflow.submit_reply(...)，接收update后继续推进。
+    将退出码返回给命令行启动入口。
+    """
+    raise NotImplementedError("命令行界面待接入。")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit("接口骨架已就绪，命令行和业务模块待接入。")

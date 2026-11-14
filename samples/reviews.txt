@@ -1,3 +1,0 @@
-positive | I loved the story.
-negative | The ending felt rushed.
-positive | The acting was excellent.
