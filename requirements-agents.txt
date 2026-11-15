@@ -1,0 +1,2 @@
+# B 模块仅使用标准库 urllib 调用 DeepSeek，无强制第三方依赖。
+# 联调 demo / Streamlit 仍按组内环境：Python 3.10+、Streamlit 1.65。
