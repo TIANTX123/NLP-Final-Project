@@ -1,10 +1,11 @@
 """D的接口：运行证据核验和批量指标。"""
 
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from contracts import HumanReply, HumanRequest, JSONValue, TaskRun
+from contracts import HumanReply, HumanRequest, JSONValue, Participant, TaskRun
 from workflow.engine import Workflow
 
 
@@ -98,3 +99,133 @@ class Evaluator(Protocol):
         将汇总结果summary返回给evaluation/service.py:Evaluator.run_suite(...)，供性能报告使用。
         """
         ...
+
+
+# ---------------------------------------------------------------------------
+# D 的真实实现：判定规则与预期值留在本模块，课程发布的封闭测试集零改动可跑。
+#
+# 口径与 demo/evaluate.py 的 DemoEvaluator 对齐：
+#   goal_passed = 有检查项 且 run.status=="completed" 且 全部检查通过
+#   elapsed_seconds = final_output_at - assigned_at（缺最终输出时为 None）
+#   human_wait_seconds 原样透传（由工作流在 submit_reply 时累计）
+#   完成率分母为 0 时对应值为 None
+# ---------------------------------------------------------------------------
+
+# 参与者约定对齐 demo/scenarios.py，评测入口按同一约定装配 workflow。
+USER_ID = "user"
+COORDINATOR_ID = "coordinator"
+AGENT_IDS = ("coordinator", "researcher", "writer")
+MAX_ADVANCE_ROUNDS = 20
+
+
+def _find_artifact(run: TaskRun, name):
+    return next((ref for ref in run.artifacts if ref.name == name), None)
+
+
+def _expected_fields(expected: JSONValue):
+    if isinstance(expected, dict):
+        return expected.get("name"), expected.get("text")
+    return expected, None
+
+
+class RealEvaluator:
+    """规则评测实现：驱动 workflow 跑完每条用例，再按 criteria 核验证据。"""
+
+    def run_suite(
+        self,
+        cases: tuple[EvaluationCase, ...],
+        workflow: Workflow,
+        read_evidence: ReadEvidence,
+        answer_request: Callable[[HumanRequest], HumanReply],
+    ) -> EvaluationSummary:
+        conversation = workflow.open_conversation(
+            USER_ID, "group",
+            (Participant(USER_ID, "human"), *(Participant(agent_id, "agent") for agent_id in AGENT_IDS)),
+        )
+        results = []
+        for case in cases:
+            try:
+                results.append(
+                    self._run_case(case, workflow, conversation.conversation_id, read_evidence, answer_request)
+                )
+            except (KeyError, OSError, PermissionError, ValueError) as error:
+                # 单条用例失败不拖垮整个套件，失败原因进入该用例的记录。
+                results.append(CaseResult(case.case_id, "", False, 0, 0, None, 0.0, (), str(error)))
+        return self.summarize(tuple(results))
+
+    def _run_case(
+        self, case: EvaluationCase, workflow: Workflow, conversation_id: str,
+        read_evidence: ReadEvidence, answer_request: Callable[[HumanRequest], HumanReply],
+    ) -> CaseResult:
+        update = workflow.start_task(conversation_id, USER_ID, case.goal, COORDINATOR_ID)
+        for _ in range(MAX_ADVANCE_ROUNDS):
+            update = workflow.run_until_blocked(update.task_id, USER_ID)
+            if not update.pending_requests:
+                break
+            for question in update.pending_requests:
+                workflow.submit_reply(answer_request(question))
+        run = workflow.get_run(update.task_id)
+        return self.evaluate_case(case, run, read_evidence)
+
+    def evaluate_case(
+        self, case: EvaluationCase, run: TaskRun, read_evidence: ReadEvidence
+    ) -> CaseResult:
+        subtasks = defaultdict(list)
+        checks = []
+        for criterion in case.criteria:
+            passed, evidence = self._check(criterion, run, read_evidence)
+            checks.append(
+                CheckResult(criterion.criterion_id, passed, f"{criterion.description}：{evidence}")
+            )
+            if criterion.scope != "goal":
+                subtasks[criterion.scope].append(passed)
+        goal_passed = bool(checks) and run.status == "completed" and all(check.passed for check in checks)
+        elapsed = (run.final_output_at - run.assigned_at).total_seconds() if run.final_output_at else None
+        reason = None
+        if not goal_passed:
+            reason = run.error or "；".join(
+                check.evidence for check in checks if not check.passed
+            ) or "任务尚未完整结束。"
+        return CaseResult(
+            case.case_id, run.task_id, goal_passed,
+            sum(all(items) for items in subtasks.values()), len(subtasks),
+            elapsed, run.human_wait_seconds, tuple(checks), reason,
+        )
+
+    def summarize(self, results: tuple[CaseResult, ...]) -> EvaluationSummary:
+        total = sum(result.subtasks_total for result in results)
+        return EvaluationSummary(
+            tuple(results),
+            sum(result.goal_passed for result in results) / len(results) if results else None,
+            sum(result.subtasks_passed for result in results) / total if total else None,
+        )
+
+    def _check(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[bool, str]:
+        rule = criterion.rule
+        expected = criterion.expected
+        if rule == "tool_succeeded":
+            statuses = [
+                record.result.status for record in run.tool_records
+                if record.request.tool_name == expected
+            ]
+            return any(status == "succeeded" for status in statuses), "、".join(statuses) or "工具未执行"
+        if rule in ("artifact_equals", "artifact_contains", "artifact_exists"):
+            name, text = _expected_fields(expected)
+            ref = _find_artifact(run, name)
+            if rule == "artifact_exists":
+                return ref is not None, "产物存在" if ref else "产物缺失"
+            if not name:
+                return False, "预期值需包含 name"
+            ref = _find_artifact(run, name)
+            if ref is None:
+                return False, "产物缺失"
+            try:
+                content = read_evidence(run.task_id, ref.artifact_id).decode("utf-8")
+            except (KeyError, OSError, PermissionError, UnicodeDecodeError, ValueError) as error:
+                return False, f"产物不可读：{error}"
+            if text is None:
+                return False, "预期值需包含 text"
+            if rule == "artifact_equals":
+                return content == text, "内容匹配" if content == text else "内容错误"
+            return text in content, "内容包含预期文本" if text in content else "内容不含预期文本"
+        raise ValueError(f"未知判定规则：{rule}")
