@@ -138,6 +138,63 @@ class ToolGuardTests(unittest.TestCase):
         with self.assertRaises(DecisionValidationError):
             validate_decision(context, Delegate("hacker", "do evil"))
 
+    def test_revises_subtask_id_must_be_changes_requested(self) -> None:
+        root = Subtask("root", "t1", None, "user", "coordinator", "root goal", (), "running")
+        child = Subtask(
+            "c1", "t1", "root", "coordinator", "writer", "写报告", (), "proposed"
+        )
+        context = base_context(
+            task_id="t1",
+            goal="g",
+            agent_id="coordinator",
+            active_subtask=root,
+            subtasks=(root, child),
+        )
+        with self.assertRaises(DecisionValidationError):
+            validate_decision(
+                context,
+                Delegate("writer", "改写报告", revises_subtask_id="c1"),
+            )
+
+    def test_revises_subtask_id_ok_when_changes_requested(self) -> None:
+        root = Subtask("root", "t1", None, "user", "coordinator", "root goal", (), "running")
+        child = Subtask(
+            "c1",
+            "t1",
+            "root",
+            "coordinator",
+            "writer",
+            "写报告",
+            ("dep1",),
+            "changes_requested",
+        )
+        context = base_context(
+            task_id="t1",
+            goal="g",
+            agent_id="coordinator",
+            active_subtask=root,
+            subtasks=(root, child),
+        )
+        validate_decision(
+            context,
+            Delegate(
+                "writer",
+                "按反馈改写报告",
+                depends_on=("dep1",),
+                revises_subtask_id="c1",
+            ),
+        )
+        with self.assertRaises(DecisionValidationError):
+            validate_decision(
+                context,
+                Delegate(
+                    "writer",
+                    "依赖不一致",
+                    depends_on=(),
+                    revises_subtask_id="c1",
+                ),
+            )
+
 
 class FinishEvidenceTests(unittest.TestCase):
     def test_plain_text_finish_ok(self) -> None:

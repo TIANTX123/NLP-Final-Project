@@ -4,6 +4,9 @@
   $env:DEEPSEEK_API_KEY="你的key"
   python -m agents.run_demo_with_llm
   python -m agents.run_demo_with_llm --goal "..."
+
+组装：可用 configure_agents 写入角色；建群用 list_agents()；
+start_task 用 get_pack().coordinator_id。
 """
 
 from __future__ import annotations
@@ -83,8 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     for msg in messages:
         print(f"  [{msg.sender_id}] {msg.text}")
 
-    if args.goal:
-        update = workflow.start_task(group.conversation_id, "user", args.goal, "coordinator")
+    goal = args.goal.strip()
+    if goal:
+        coordinator_id = agents.get_pack().coordinator_id
+        update = workflow.start_task(group.conversation_id, "user", goal, coordinator_id)
         for _ in range(args.max_hitl + 1):
             update = workflow.run_until_blocked(update.task_id, "user")
             print("任务状态:", update.status, "待处理:", len(update.pending_requests))
@@ -101,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             [
                 f"{s.delegator_id}->{s.assignee_id}"
                 for s in run.subtasks
-                if s.delegator_id in {"writer", "researcher"}
+                if s.delegator_id not in {coordinator_id, "user"}
             ],
         )
 

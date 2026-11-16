@@ -101,6 +101,32 @@ def _parse_artifacts(items: Any) -> tuple[ArtifactRef, ...]:
     return tuple(artifacts)
 
 
+def _coerce_tool_named_as_action(data: dict[str, Any], action_raw: str) -> CallTool | None:
+    """模型常把工具名误写成 action（如 share_artifact）；尽量纠成 call_tool。"""
+    name = action_raw.strip()
+    if not name or name.lower() in _ACTION_ALIASES:
+        return None
+    if "arguments" in data and data["arguments"] is not None:
+        arguments = data["arguments"]
+        if not isinstance(arguments, dict):
+            raise ParseError("arguments 必须是对象")
+        return CallTool(
+            name=name,
+            arguments=arguments,
+            approval_prompt=_optional_str(data, "approval_prompt"),
+        )
+    # {"action":"share_artifact","artifact_id":"...","receiver":"..."}
+    reserved = {"action", "approval_prompt"}
+    extras = {key: value for key, value in data.items() if key not in reserved}
+    if extras and all(isinstance(value, str) for value in extras.values()):
+        return CallTool(
+            name=name,
+            arguments=extras,
+            approval_prompt=_optional_str(data, "approval_prompt"),
+        )
+    return None
+
+
 def parse_decision(text: str) -> AgentDecision:
     """把模型文本解析为一个 AgentDecision；失败抛出 ParseError。"""
     data = _extract_json_object(text)
@@ -109,6 +135,9 @@ def parse_decision(text: str) -> AgentDecision:
         raise ParseError("缺少 action 字符串字段")
     action = _ACTION_ALIASES.get(action_raw.strip().lower())
     if action is None:
+        coerced = _coerce_tool_named_as_action(data, action_raw)
+        if coerced is not None:
+            return coerced
         raise ParseError(f"未知 action: {action_raw}")
 
     if action == "send_message":

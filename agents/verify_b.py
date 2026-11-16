@@ -11,6 +11,9 @@
   python -m agents.verify_b --only-direct   # 仅补测 SendDirectMessage（单测+短真机场景）
   python -m agents.verify_b --max-hitl 12   # 单任务最多自动答复轮数
 
+组装约定：先 configure_agents 写入角色，再 create_workflow；
+A 用 list_agents() 建群，start_task 用 get_pack().coordinator_id。
+
 不修改公共 demo / A / C / D 代码。
 """
 
@@ -59,6 +62,11 @@ DEFAULT_CLARIFICATION = (
     "请比较 Alpha 与 Beta；平台选 Linux；可用示例来源名 windows.txt/linux.txt 对应内容中的 Linux 信息。"
 )
 
+MEETING_ROOM_CLARIFICATION = (
+    "会议室预订系统：支持查空闲、预订、取消；单会议室、按时间段冲突检测；"
+    "最小可用版本即可，技术选型你们定，有歧义再问我。"
+)
+
 
 @dataclass
 class ScenarioResult:
@@ -98,23 +106,39 @@ def run_demo_checks() -> bool:
 
 
 def _auto_reply_text(prompt: str) -> str:
+    """按提问内容选自动答复；会议室场景优先，避免误回 Alpha/Beta 或 Linux。"""
     lower = prompt.lower()
-    if "windows" in lower or "linux" in lower or "系统" in prompt:
+    meeting_hit = any(
+        key in prompt for key in ("会议", "预订", "预约", "订房")
+    ) or any(key in lower for key in ("meeting", "booking", "book a room", "book room"))
+    if meeting_hit:
+        if any(key in prompt for key in ("技术", "语言", "框架", "存储", "数据库", "实现")):
+            return "用 Python + 本地 JSON 即可，不必上数据库。"
+        if any(key in prompt for key in ("范围", "需求", "功能", "验收", "边界")):
+            return "范围：查空闲、预订、取消；冲突不可重复预订；附简短 README。"
+        return MEETING_ROOM_CLARIFICATION
+    if "windows" in lower or "linux" in lower or "操作系统" in prompt:
         return "Linux"
     if "项目" in prompt or "alpha" in lower or "beta" in lower or "链接" in prompt:
         return "Alpha 与 Beta；平台 Linux；请按名称检索安装要求。"
     return DEFAULT_CLARIFICATION
 
 
-def _answer_pending(workflow: DemoWorkflow, update, approve: bool = True) -> int:
+def _answer_pending(
+    workflow: DemoWorkflow,
+    update,
+    approve: bool = True,
+    reply_text_fn=None,
+) -> int:
     answered = 0
+    text_fn = reply_text_fn or _auto_reply_text
     for question in update.pending_requests:
         if question.kind == "approval":
             kind = "approve" if approve else "reject"
             text = None
         else:
             kind = "answer"
-            text = _auto_reply_text(question.prompt)
+            text = text_fn(question.prompt)
         workflow.submit_reply(
             HumanReply(
                 task_id=question.task_id,
@@ -170,7 +194,8 @@ def run_task_with_hitl(
     max_hitl: int,
 ) -> ScenarioResult:
     start_trace = len(agents.decision_trace)
-    update = workflow.start_task(group_id, USER, goal, "coordinator")
+    coordinator_id = agents.get_pack().coordinator_id
+    update = workflow.start_task(group_id, USER, goal, coordinator_id)
     hitl_rounds = 0
     for _ in range(max_hitl + 1):
         update = workflow.run_until_blocked(update.task_id, USER)
@@ -442,9 +467,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.skip_live:
         print("\n（已跳过 DeepSeek 真机联调）")
     else:
+        from agents.llm_client import load_local_env
+
+        load_local_env()
         if not os.environ.get("DEEPSEEK_API_KEY", "").strip():
             print("\n未设置 DEEPSEEK_API_KEY，无法跑真机联调。", file=sys.stderr)
-            print('请先: $env:DEEPSEEK_API_KEY="你的key"', file=sys.stderr)
+            print("请复制 agents/.env.example 为 agents/.env 并填入密钥，", file=sys.stderr)
+            print('或临时: $env:DEEPSEEK_API_KEY="你的key"', file=sys.stderr)
             live_ok = False
             live_status = "缺key"
         else:

@@ -1,3 +1,5 @@
 __pycache__/
 runs/
 agents/last_verify_trace.json
+agents/.env
+.env

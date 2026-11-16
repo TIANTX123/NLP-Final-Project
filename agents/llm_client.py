@@ -7,7 +7,46 @@ import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
+
+_ENV_LOADED = False
+
+
+def load_local_env(*, force: bool = False) -> Path | None:
+    """从 agents/.env 或项目根 .env 加载密钥到 os.environ（不覆盖已有环境变量）。
+
+    本地一次性配置：复制 agents/.env.example 为 agents/.env，填入 DEEPSEEK_API_KEY。
+    agents/.env 已在 .gitignore 中，勿提交。
+    """
+    global _ENV_LOADED
+    if _ENV_LOADED and not force:
+        return None
+
+    here = Path(__file__).resolve().parent
+    candidates = (here / ".env", here.parent / ".env")
+    loaded_from: Path | None = None
+    for path in candidates:
+        if not path.is_file():
+            continue
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip("'").strip('"')
+            if not key:
+                continue
+            # 已在 shell 里设置的优先，不覆盖
+            if os.environ.get(key, "").strip():
+                continue
+            os.environ[key] = value
+        loaded_from = path
+        break
+
+    _ENV_LOADED = True
+    return loaded_from
 
 
 class LLMError(RuntimeError):
@@ -45,11 +84,12 @@ class DeepSeekClient:
 
     @classmethod
     def from_env(cls) -> "DeepSeekClient":
+        load_local_env()
         api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         if not api_key:
             raise LLMError(
-                "未设置 DEEPSEEK_API_KEY。请配置环境变量后再使用真实 LLM，"
-                "或在测试中注入 FakeLLM。"
+                "未设置 DEEPSEEK_API_KEY。请复制 agents/.env.example 为 agents/.env "
+                "并填入密钥，或设置环境变量后再使用真实 LLM；测试可注入 FakeLLM。"
             )
         base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
         model = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")

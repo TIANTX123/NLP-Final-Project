@@ -1,7 +1,14 @@
-"""DeepSeekAgentService：实现 AgentService，含校验、有限重试与安全回退。"""
+"""DeepSeekAgentService：实现 AgentService，含校验、有限重试与安全回退。
+
+配置口（写入角色，供组装层调用，不在 Interfaces Protocol 内）：
+  DeepSeekAgentService(pack=...) / configure_agents(...) / load_pack(...)
+运行口（Interfaces 约定）：
+  list_agents() / decide(context)
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,7 +29,7 @@ from contracts import (
 from agents.llm_client import DeepSeekClient, FakeLLM, LLMClient, LLMError
 from agents.parse import ParseError, parse_decision
 from agents.prompts import build_messages
-from agents.roles import get_agent_specs
+from agents.roles import DEFAULT_PACK, RoleConfig, ScenarioPack
 
 
 class DecisionValidationError(ValueError):
@@ -198,6 +205,23 @@ def validate_decision(context: AgentContext, decision: AgentDecision) -> None:
         allowed = _collaborator_ids(context)
         if decision.assignee_id not in allowed:
             raise DecisionValidationError(f"不能委派给未知 Agent: {decision.assignee_id}")
+        if decision.revises_subtask_id is not None:
+            if step is None:
+                raise DecisionValidationError("无 active_subtask 时不能使用 revises_subtask_id")
+            prior = next(
+                (row for row in context.subtasks if row.subtask_id == decision.revises_subtask_id),
+                None,
+            )
+            if (
+                prior is None
+                or prior.parent_subtask_id != step.subtask_id
+                or prior.status != "changes_requested"
+                or tuple(decision.depends_on) != tuple(prior.depends_on)
+            ):
+                raise DecisionValidationError(
+                    "revises_subtask_id 仅可修改 status=changes_requested 且依赖相同的直接子任务；"
+                    "否则请新建委派并省略 revises_subtask_id"
+                )
         return
 
     if isinstance(decision, CallTool):
@@ -280,14 +304,47 @@ def _looks_like_repeat(context: AgentContext, decision: AgentDecision) -> bool:
 
 @dataclass
 class DeepSeekAgentService:
-    """真实/可注入 LLM 的 AgentService 实现。"""
+    """真实/可注入 LLM 的 AgentService 实现。
+
+    组装示例（先写入角色，再交给 A 的 workflow；goal 仍走 start_task）：
+      agents = DeepSeekAgentService()
+      agents.configure_agents(roles, coordinator_id="lead")
+      workflow = create_workflow(agents, local, memory, external)
+      # start_task(..., goal=老师任务文本, coordinator_id=agents.get_pack().coordinator_id)
+    """
 
     llm: LLMClient | None = None
     max_retries: int = 2
+    pack: ScenarioPack = field(default_factory=lambda: DEFAULT_PACK)
     decision_trace: list[dict[str, Any]] = field(default_factory=list)
 
+    def get_pack(self) -> ScenarioPack:
+        return self.pack
+
+    def load_pack(self, pack: ScenarioPack) -> None:
+        """用已构造的 ScenarioPack 替换当前角色组。"""
+        self.pack = pack
+
+    def configure_agents(
+        self,
+        roles: Sequence[RoleConfig],
+        *,
+        coordinator_id: str,
+        scenario_id: str = "custom",
+        title: str = "custom",
+    ) -> ScenarioPack:
+        """写入用户/测试提供的角色定义，返回生效的 pack。"""
+        pack = ScenarioPack.from_roles(
+            roles,
+            coordinator_id=coordinator_id,
+            scenario_id=scenario_id,
+            title=title,
+        )
+        self.pack = pack
+        return pack
+
     def list_agents(self) -> tuple[AgentSpec, ...]:
-        return get_agent_specs()
+        return self.pack.specs()
 
     def _client(self) -> LLMClient:
         if self.llm is not None:
@@ -295,7 +352,7 @@ class DeepSeekAgentService:
         return DeepSeekClient.from_env()
 
     def decide(self, context: AgentContext) -> AgentDecision:
-        messages = build_messages(context)
+        messages = build_messages(context, self.pack)
         last_error = "unknown"
         client = self._client()
 
@@ -360,11 +417,29 @@ class DeepSeekAgentService:
                     f"当前任务上下文不完整，无法可靠决策。原因：{reason}",
                 )
             return Finish("failed", f"任务上下文不完整，无法继续：{reason}")
+        # 有进行中的子任务时优先挂起问人，避免把整任务标 failed
+        group = next((c for c in context.conversations if c.kind == "group"), None)
+        chat = group or (context.conversations[0] if context.conversations else None)
+        if chat is not None:
+            human = next((p.participant_id for p in chat.participants if p.kind == "human"), None)
+            if human is not None:
+                return AskHuman(
+                    chat.conversation_id,
+                    human,
+                    f"无法生成合法决策，需要你协助确认下一步。原因：{reason}",
+                )
         return Finish("failed", f"无法生成合法决策：{reason}")
 
 
-def create_agent_service(use_fake: bool = False, fake: FakeLLM | None = None) -> DeepSeekAgentService:
-    """工厂：测试可注入 FakeLLM；正式环境默认 DeepSeek。"""
+def create_agent_service(
+    use_fake: bool = False,
+    fake: FakeLLM | None = None,
+    pack: ScenarioPack | None = None,
+) -> DeepSeekAgentService:
+    """工厂：测试可注入 FakeLLM；正式环境默认 DeepSeek。可选传入已配置的 pack。"""
+    kwargs: dict[str, Any] = {}
+    if pack is not None:
+        kwargs["pack"] = pack
     if use_fake:
-        return DeepSeekAgentService(llm=fake or FakeLLM())
-    return DeepSeekAgentService()
+        return DeepSeekAgentService(llm=fake or FakeLLM(), **kwargs)
+    return DeepSeekAgentService(**kwargs)

@@ -81,6 +81,31 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(ParseError):
             parse_decision('{"action":"dance"}')
 
+    def test_coerces_tool_name_as_action(self) -> None:
+        decision = parse_decision(
+            json.dumps(
+                {
+                    "action": "share_artifact",
+                    "artifact_id": "a1",
+                    "receiver": "writer",
+                },
+                ensure_ascii=False,
+            )
+        )
+        self.assertIsInstance(decision, CallTool)
+        assert isinstance(decision, CallTool)
+        self.assertEqual(decision.name, "share_artifact")
+        self.assertEqual(decision.arguments, {"artifact_id": "a1", "receiver": "writer"})
+
+    def test_coerces_tool_name_with_arguments_object(self) -> None:
+        decision = parse_decision(
+            '{"action":"read_file","arguments":{"path":"a.txt"}}'
+        )
+        self.assertIsInstance(decision, CallTool)
+        assert isinstance(decision, CallTool)
+        self.assertEqual(decision.name, "read_file")
+        self.assertEqual(decision.arguments, {"path": "a.txt"})
+
     def test_rejects_bad_tool_arguments_type_at_parse_level(self) -> None:
         # parse 只要求 arguments 是对象；类型细校验在 service
         decision = parse_decision(
