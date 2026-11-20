@@ -4,7 +4,7 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 from demo.scenarios import CLEAN, COMPARE, FOLLOW_UP
 
-app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"), default_timeout=15)
+app = AppTest.from_file(str(Path(__file__).resolve().parent / "streamlit_app.py"), default_timeout=15)
 
 def verified():
     assert not app.exception, [error.message for error in app.exception]

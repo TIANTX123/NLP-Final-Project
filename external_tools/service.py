@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import ipaddress
+import socket
 import urllib.parse
 import urllib.request
 from typing import Protocol
@@ -153,7 +155,6 @@ def _search_wikipedia(query: str, count: int) -> list[dict]:
 
 
 SEARCH_PROVIDERS = (
-    ("deepseek", _search_deepseek),
     ("ddgs", _search_ddgs),
     ("wikipedia", _search_wikipedia),
 )
@@ -176,12 +177,41 @@ def _normalize_name(name: str, ext: str) -> str:
 
 
 def _http_get(url: str) -> bytes:
+    _public_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+    with urllib.request.build_opener(_PublicRedirect()).open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
         content = response.read(DOWNLOAD_MAX_BYTES + 1)
     if len(content) > DOWNLOAD_MAX_BYTES:
         raise ValueError("下载内容超过大小上限。")
     return content
+
+
+def _public_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or (parsed.port is not None and parsed.port not in {80, 443})):
+        raise ValueError("下载只允许公开HTTP/HTTPS地址，不允许本地文件或凭据。")
+    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                  type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(item[4][0]).is_global for item in addresses):
+        raise ValueError("不允许访问本机、内网或保留地址。")
+
+
+class _PublicRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_direct(url):
+    # 标准公开网页请求；不将搜索或下载请求发到未经确认的模型API路径。
+    content = _http_get(url).decode("utf-8")
+    if "<html" in content[:1024].lower() or "<!doctype html" in content[:1024].lower():
+        from html import unescape
+        content = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", content)
+        content = unescape(re.sub(r"(?s)<[^>]+>", "\n", content))
+    return "", content
 
 
 def _fetch_deepseek(url: str) -> tuple[str, str]:
@@ -199,14 +229,14 @@ class RealExternalTools:
         self._search_providers = (
             tuple(search_providers) if search_providers is not None else SEARCH_PROVIDERS
         )
-        self._fetcher = fetcher if fetcher is not None else _fetch_deepseek
+        self._fetcher = fetcher if fetcher is not None else _fetch_direct
         self._http_get = http_get if http_get is not None else _http_get
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return (
-            _tool("search", "联网搜索并返回可下载来源：DeepSeek搜索优先，ddgs、Wikipedia依次回退", "query"),
+            _tool("search", "真实联网搜索并返回来源：ddgs、Wikipedia依次回退", "query"),
             _tool(
-                "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底",
+                "download", "下载公开网页文字写入工作空间，保留来源；失败时可使用backup_url",
                 "source", optional=("filename", "backup_url"),
             ),
             _tool(
@@ -265,12 +295,12 @@ class RealExternalTools:
                     content = markdown.encode("utf-8")
                     ref = workspace.write_file(_normalize_name(name, ".md"), content)
                     return _succeeded(
-                        request, ref, via="deepseek_fetch", source=url, title=title,
+                        request, ref, via="web_text", source=url, title=title,
                         bytes=len(content), attempts=attempts,
                     )
-                attempts.append({"via": "deepseek_fetch", "url": url, "error": "无可用内容"})
+                attempts.append({"via": "web_text", "url": url, "error": "无可用内容"})
             except Exception as error:  # Fetch 失败转直连兜底
-                attempts.append({"via": "deepseek_fetch", "url": url, "error": str(error)})
+                attempts.append({"via": "web_text", "url": url, "error": str(error)})
             try:
                 content = self._http_get(url)
                 ref = workspace.write_file(_normalize_name(name, ".txt"), content)

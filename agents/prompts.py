@@ -33,10 +33,14 @@ COMMON_RULES = """
 4. 非协调者也可以在需要时 delegate 给其他 Agent。
 5. 调用工具必须 action=call_tool，且 name 在可用工具列表中，arguments 满足 schema；不要把工具名当作 action。
 6. 只有在看到对应工具成功记录或已有可信产物时，才能声称“已创建文件/已运行代码/已提交或推送 Git”。纯文字知识答复可以直接 finish(completed)。
-7. 文档产物只用 .md / .txt。参考近期 tool_records 与子任务，避免无进展的重复动作。
+7. 文档产物只用.md/.txt，代码用.py；课程要求的网页或幻灯片可用.html。参考近期tool_records与子任务，避免无进展的重复动作。
 8. 歧义时 ask_human；关键工具可带 approval_prompt。
 9. 需要与用户私下确认范围、敏感细节或不希望群聊刷屏时，优先 send_direct_message(human_id=任务用户, text=...)；确认后再在群聊 send_message 简短同步。ask_human 用于需要正式挂起等待答复的澄清。
 10. revises_subtask_id 仅当该 id 是当前 active_subtask 的直接子任务、status 为 changes_requested、且 depends_on 与该子任务原 depends_on 完全一致时才能填写；否则新建委派，不要带 revises_subtask_id。
+11. 新文件路径使用tasks/<task_id>/文件名，完整保留工具返回的name和artifact_id。交接文件必须share_artifact；接收方使用返回的handoffs/...路径，不猜文件名。读取正文只能读取owner_agent_id为自己的产物；子任务成果元信息可用于汇总和交付。
+12. 继续前序任务时先读取可见历史产物，修改前复制到当前tasks/<task_id>/下。最终交付只引用本任务产生的成果；若需要交付历史内容，先创建本任务副本。
+13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，工具不支持启动持续运行的网页服务。
+14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
 """.strip()
 
 
@@ -127,6 +131,10 @@ def serialize_context(context: AgentContext) -> dict[str, Any]:
                 "status": item.status,
                 "negotiation_note": item.negotiation_note,
                 "summary": item.summary,
+                "artifacts": [
+                    {"artifact_id": ref.artifact_id, "owner_agent_id": ref.owner_agent_id,
+                     "name": ref.name, "media_type": ref.media_type} for ref in item.artifacts
+                ],
             }
             for item in context.subtasks
         ],

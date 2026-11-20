@@ -17,7 +17,8 @@ if TYPE_CHECKING:
     from local_tools.git_service import GitService
 
 
-MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python"}
+MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python",
+               ".html": "text/html"}
 
 
 class AccessDenied(PermissionError):
@@ -33,7 +34,7 @@ def path_parts(path: str) -> tuple[str, ...]:
     if any(part in {"", ".", ".."} or len(part.encode("utf-8")) > 240 for part in parts):
         raise AccessDenied("仅允许工作空间内的规范相对路径。")
     if PurePosixPath(path).suffix not in MEDIA_TYPES:
-        raise ValueError("支持 .md、.txt 文档及 .py 脚本。")
+        raise ValueError("支持.md、.txt文档、.py脚本及课程要求的.html展示文件。")
     return parts
 
 
@@ -233,3 +234,8 @@ class FileWorkspace:
         with self._parent("snapshot.txt", create=True) as (directory, _):
             visit(directory)
         return files
+
+
+# Windows使用相同接口和存储，只替换系统相关的文件操作；脚本仍交给Docker。
+if os.name == "nt":
+    from local_tools.windows_workspace import WindowsFileWorkspace as FileWorkspace

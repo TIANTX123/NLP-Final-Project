@@ -29,14 +29,14 @@ def load_local_env(*, force: bool = False) -> Path | None:
     for path in candidates:
         if not path.is_file():
             continue
-        for raw in path.read_text(encoding="utf-8").splitlines():
+        for raw in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, _, value = line.partition("=")
             key = key.strip()
             value = value.strip().strip("'").strip('"')
-            if not key:
+            if key not in {"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL"}:
                 continue
             # 已在 shell 里设置的优先，不覆盖
             if os.environ.get(key, "").strip():
@@ -118,7 +118,7 @@ class DeepSeekClient:
             with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = exc.read().decode("utf-8", errors="replace").replace(self.api_key, "[REDACTED]")
             raise LLMError(f"DeepSeek HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise LLMError(f"DeepSeek 网络错误: {exc}") from exc

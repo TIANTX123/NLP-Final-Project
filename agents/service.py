@@ -317,6 +317,7 @@ class DeepSeekAgentService:
     max_retries: int = 2
     pack: ScenarioPack = field(default_factory=lambda: DEFAULT_PACK)
     decision_trace: list[dict[str, Any]] = field(default_factory=list)
+    strict: bool = False
 
     def get_pack(self) -> ScenarioPack:
         return self.pack
@@ -395,6 +396,8 @@ class DeepSeekAgentService:
                     }
                 )
 
+        if self.strict:
+            raise LLMError(f"真实模型决策失败：{last_error}")
         return self._safe_fallback(context, last_error)
 
     def _safe_fallback(self, context: AgentContext, reason: str) -> AgentDecision:

@@ -117,7 +117,7 @@ def test_download_via_fetch():
     tools = RealExternalTools(fetcher=lambda url: ("标题", "# 内容\n"))
     workspace = FakeWorkspace()
     result = tools.execute(make_request("download", source="https://example.com/guide/page"), workspace)
-    assert result.status == "succeeded" and result.data["via"] == "deepseek_fetch"
+    assert result.status == "succeeded" and result.data["via"] == "web_text"
     assert result.data["source"] == "https://example.com/guide/page"
     assert result.data["bytes"] == len("# 内容\n".encode("utf-8"))
     assert len(workspace.written) == 1
@@ -136,7 +136,7 @@ def test_download_falls_back_to_direct_get():
     assert result.status == "succeeded" and result.data["via"] == "direct_get"
     name, content = workspace.written[0]
     assert name == "data.txt" and content == b"raw bytes"
-    assert result.data["attempts"][0]["via"] == "deepseek_fetch"
+    assert result.data["attempts"][0]["via"] == "web_text"
 
 
 def test_download_backup_url():

@@ -128,6 +128,7 @@ class FileToolsTests(unittest.TestCase):
         (self.directory() / "large.txt").write_bytes(b"12345")
         self.assertEqual(small.execute(self.request("read_file", {"path": "large.txt"})).status, "failed")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction checked in test_runtime")
     def test_leaf_and_parent_symlinks_are_denied(self):
         self.create()
         outside = Path(self.temp.name) / "outside.txt"
@@ -143,6 +144,7 @@ class FileToolsTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), "protected")
         self.assertFalse((outside.parent / "new.txt").exists())
 
+    @unittest.skipIf(os.name == "nt", "POSIX FIFO fixture; Windows hardlink checked in test_runtime")
     def test_hardlinks_and_fifo_are_denied(self):
         self.create()
         outside = Path(self.temp.name) / "outside.txt"
@@ -154,6 +156,7 @@ class FileToolsTests(unittest.TestCase):
             self.assertEqual(self.call("update_file", {"path": path, "text": "bad"}).status, "denied")
         self.assertEqual(outside.read_text(), "protected")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction checked in test_runtime")
     def test_agent_root_symlink_is_denied(self):
         self.directory().symlink_to(Path(self.temp.name), target_is_directory=True)
         self.assertEqual(self.call("create_file", {"path": "escape.txt", "text": "bad"}).status, "denied")

@@ -12,7 +12,6 @@ from local_tools.sandbox import AccessDenied, FileWorkspace, path_parts
 from local_tools.storage import Storage
 from local_tools.docker_runner import DockerRunner, SandboxUnavailable
 from local_tools.git_runner import DockerGitRunner
-from local_tools.git_service import GitService
 
 
 TOOLS = {
@@ -73,7 +72,10 @@ class FileLocalTools:
             raise ValueError("max_file_bytes 必须为正整数。")
         self._storage = Storage(root)
         self._runner = runner
-        git_service = GitService(self._storage, git_runner) if git_runner is not None else None
+        git_service = None
+        if git_runner is not None:
+            from local_tools.git_service import GitService
+            git_service = GitService(self._storage, git_runner)
         self._workspaces = {
             agent_id: FileWorkspace(self._storage, agent_id, max_file_bytes, runner, git_service)
             for agent_id in ids

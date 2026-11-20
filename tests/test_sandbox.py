@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,7 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(result.status, "unknown")
         self.assertEqual(self.local.execute(request).status, "unknown")
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction checked in test_runtime")
     def test_snapshot_rejects_links_before_container_execution(self):
         directory = self.workspace._directory / self.workspace._key
         (directory / "escape.txt").symlink_to(Path(self.temp.name) / "outside")

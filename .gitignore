@@ -3,3 +3,6 @@ runs/
 agents/last_verify_trace.json
 agents/.env
 .env
+.idea/
+agents.env
+.pytest_cache/

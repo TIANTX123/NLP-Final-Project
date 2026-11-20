@@ -197,7 +197,8 @@ def test_unknown_rule_isolated():
     result = summary.cases[0]
     assert not result.goal_passed and "未知判定规则" in result.failure_reason
     assert summary.goal_completion_rate == 0.0
-    assert summary.subtask_completion_rate is None  # 隔离用例 subtasks_total=0，分母为空
+    assert result.subtasks_total == 1
+    assert summary.subtask_completion_rate == 0.0  # 失败用例保留原验收条件的分母。
 
 
 def test_goal_requires_completed_status():

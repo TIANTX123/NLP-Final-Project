@@ -108,4 +108,5 @@ def create_workflow(
     返回workflow给组装入口，供main.py:run(...)或evaluation/service.py:Evaluator.run_suite(...)使用。
     流程实现和状态存储在这里组装。
     """
-    raise NotImplementedError("任务流程实现待接入。")
+    from workflow.runtime import RuntimeWorkflow
+    return RuntimeWorkflow(agents, local_tools, memory, external_tools)

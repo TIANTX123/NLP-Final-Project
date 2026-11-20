@@ -1,3 +1,6 @@
+> 2026-11-20整合说明：本文保留分支交付时的记录，当前正式入口与支持范围以根目录RUNNING.md为准。
+> Integration note: this branch handoff document is historical; see RUNNING.md for the current production entry and supported capabilities.
+
 # C 模块联调与交接
 
 适用基线：仓库原 `dev-c` 的接口骨架（`72c5cd5`）。本文件描述 C 的真实能力及仍需

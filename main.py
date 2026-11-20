@@ -15,8 +15,41 @@ def run(workflow: Workflow) -> int:
     将用户答复组装为reply（HumanReply），发送到workflow/engine.py:Workflow.submit_reply(...)，接收update后继续推进。
     将退出码返回给命令行启动入口。
     """
-    raise NotImplementedError("命令行界面待接入。")
+    from contracts import HumanReply, Participant
+    from workflow.runtime import FINISHED_TASKS
+
+    agents = workflow.agents.list_agents()
+    coordinator = workflow.agents.get_pack().coordinator_id
+    conversation = workflow.open_conversation("user", "group", (
+        Participant("user", "human"), *(Participant(item.agent_id, "agent") for item in agents)))
+    print("输入任务开始执行；输入/quit退出。推荐使用Streamlit查看完整会话与产物。")
+    while True:
+        try:
+            goal = input("任务> ").strip()
+            if goal == "/quit":
+                return 0
+            if not goal:
+                continue
+            update = workflow.start_task(conversation.conversation_id, "user", goal, coordinator)
+            while update.status not in FINISHED_TASKS:
+                update = workflow.run_until_blocked(update.task_id, "user")
+                for question in update.pending_requests:
+                    print(question.prompt)
+                    text = input("批准输入yes，拒绝输入no；澄清请直接回答> ")
+                    kind = ("approve" if text.lower() == "yes" else "reject") if question.kind == "approval" else "answer"
+                    workflow.submit_reply(HumanReply(question.task_id, question.request_id,
+                        question.conversation_id, "user", kind, text if kind == "answer" else None))
+            record = workflow.get_run(update.task_id)
+            print(record.status, record.summary or record.error)
+            for artifact in record.artifacts:
+                print("产物：", artifact.owner_agent_id, artifact.name)
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        except (OSError, RuntimeError, ValueError) as error:
+            print("执行失败：", error)
 
 
 if __name__ == "__main__":
-    raise SystemExit("接口骨架已就绪，命令行和业务模块待接入。")
+    from workflow.bootstrap import build_runtime, pack_from_dict, role_presets
+    runtime = build_runtime(pack_from_dict(role_presets()[0]))
+    raise SystemExit(run(runtime.workflow))

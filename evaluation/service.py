@@ -131,6 +131,10 @@ def _expected_fields(expected: JSONValue):
 class RealEvaluator:
     """规则评测实现：驱动 workflow 跑完每条用例，再按 criteria 核验证据。"""
 
+    def __init__(self, *, agent_ids=AGENT_IDS, coordinator_id=COORDINATOR_ID, user_id=USER_ID):
+        self.agent_ids = tuple(agent_ids)
+        self.coordinator_id, self.user_id = coordinator_id, user_id
+
     def run_suite(
         self,
         cases: tuple[EvaluationCase, ...],
@@ -139,8 +143,8 @@ class RealEvaluator:
         answer_request: Callable[[HumanRequest], HumanReply],
     ) -> EvaluationSummary:
         conversation = workflow.open_conversation(
-            USER_ID, "group",
-            (Participant(USER_ID, "human"), *(Participant(agent_id, "agent") for agent_id in AGENT_IDS)),
+            self.user_id, "group",
+            (Participant(self.user_id, "human"), *(Participant(agent_id, "agent") for agent_id in self.agent_ids)),
         )
         results = []
         for case in cases:
@@ -150,17 +154,18 @@ class RealEvaluator:
                 )
             except (KeyError, OSError, PermissionError, ValueError) as error:
                 # 单条用例失败不拖垮整个套件，失败原因进入该用例的记录。
-                results.append(CaseResult(case.case_id, "", False, 0, 0, None, 0.0, (), str(error)))
+                total = len({item.scope for item in case.criteria if item.scope != "goal"})
+                results.append(CaseResult(case.case_id, "", False, 0, total, None, 0.0, (), str(error)))
         return self.summarize(tuple(results))
 
     def _run_case(
         self, case: EvaluationCase, workflow: Workflow, conversation_id: str,
         read_evidence: ReadEvidence, answer_request: Callable[[HumanRequest], HumanReply],
     ) -> CaseResult:
-        update = workflow.start_task(conversation_id, USER_ID, case.goal, COORDINATOR_ID)
+        update = workflow.start_task(conversation_id, self.user_id, case.goal, self.coordinator_id)
         for _ in range(MAX_ADVANCE_ROUNDS):
-            update = workflow.run_until_blocked(update.task_id, USER_ID)
-            if not update.pending_requests:
+            update = workflow.run_until_blocked(update.task_id, self.user_id)
+            if update.status in {"completed", "partial", "failed", "cancelled"}:
                 break
             for question in update.pending_requests:
                 workflow.submit_reply(answer_request(question))

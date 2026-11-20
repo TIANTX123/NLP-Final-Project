@@ -11,6 +11,7 @@ import selectors
 import signal
 import subprocess
 import time
+import threading
 from uuid import uuid4
 
 from local_tools.workspace import CommandResult
@@ -29,6 +30,8 @@ class Execution:
 
 def _communicate_bounded(argv, payload, timeout, limit):
     """Bound Docker CLI output too: compromised child output must not exhaust host RAM."""
+    if os.name == "nt":
+        return _communicate_windows(argv, payload, timeout, limit)
     started = time.monotonic()
     process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
@@ -84,6 +87,61 @@ def _communicate_bounded(argv, payload, timeout, limit):
         for stream in (process.stdin, process.stdout, process.stderr):
             stream.close()
     return process.returncode, bytes(buffers["stdout"]), bytes(buffers["stderr"]), timed_out, overflow
+
+
+def _communicate_windows(argv, payload, timeout, limit):
+    """Windows管道不支持POSIX selector；线程有界收集，超时后由调用方清理容器。"""
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    overflow = threading.Event()
+
+    def read(stream, label):
+        try:
+            while True:
+                chunk = stream.read1(65536)
+                if not chunk:
+                    break
+                space = limit - len(buffers[label])
+                buffers[label].extend(chunk[:space])
+                if len(chunk) > space:
+                    overflow.set()
+                    break
+        except OSError:
+            pass
+
+    def write():
+        try:
+            process.stdin.write(payload)
+            process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            process.stdin.close()
+
+    threads = [threading.Thread(target=read, args=(process.stdout, "stdout"), daemon=True),
+               threading.Thread(target=read, args=(process.stderr, "stderr"), daemon=True),
+               threading.Thread(target=write, daemon=True)]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while process.poll() is None:
+            if overflow.wait(.02):
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        for thread in threads:
+            thread.join(timeout=2)
+        process.stdout.close()
+        process.stderr.close()
+    return process.returncode, bytes(buffers["stdout"]), bytes(buffers["stderr"]), timed_out, overflow.is_set()
 
 
 class DockerRunner:

@@ -1,3 +1,6 @@
+> 2026-11-20整合说明：本文保留分支交付时的记录，当前正式入口与支持范围以根目录RUNNING.md为准。
+> Integration note: this branch handoff document is historical; see RUNNING.md for the current production entry and supported capabilities.
+
 # 项目任务总表与接口、界面兼容性核对
 
 核对日期：2026-11-15。工作副本：`NLP-Final-Project`，分支：`dev-c`，

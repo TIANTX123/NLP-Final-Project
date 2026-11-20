@@ -1,3 +1,6 @@
+> 2026-11-20整合说明：本文保留分支交付时的记录，当前正式入口与支持范围以根目录RUNNING.md为准。
+> Integration note: this branch handoff document is historical; see RUNNING.md for the current production entry and supported capabilities.
+
 # 外部工具模块说明（成员 D）
 
 > **具体实现类为 `RealExternalTools`**——本目录的 `ExternalTools` 只是 `typing.Protocol` 接口本体（方法体为 `...`）。装配方（`workflow/engine.py:create_workflow(...)` 与引擎调度）必须传入 `external_tools/service.py:RealExternalTools()` 的**实例**；误传 Protocol 类本身，运行期只会得到空方法。契约文档（`Interfaces.md`、`Function_Interface.md`）以接口名指称，未写明具体类名，装配时认准 `RealExternalTools`。

@@ -2,7 +2,10 @@
 
 import base64
 from contextlib import contextmanager
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 from hashlib import sha256
 import json
 import os
@@ -46,6 +49,8 @@ class GitService:
 
     @contextmanager
     def _lock(self, agent, task, deadline):
+        if fcntl is None:
+            raise OSError("当前Git沙箱需要Linux环境；Windows尚未启用Git发布。")
         name = sha256(_json([agent, task]).encode()).hexdigest() + ".lock"
         directory = os.open(self._locks, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:

@@ -3,6 +3,7 @@
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+import os
 import json
 from pathlib import Path
 import sqlite3
@@ -17,6 +18,7 @@ from local_tools.sandbox import AccessDenied
 from local_tools.workspace import CommandResult
 
 
+@unittest.skipIf(os.name == "nt", "POSIX Git backend is not enabled on Windows")
 class GitPolicyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
