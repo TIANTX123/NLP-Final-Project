@@ -1,0 +1,135 @@
+# C 模块交付与上传前核对
+
+本交付对应 `TIANTX123/NLP-Final-Project` 的 `dev-c` 分支，基于
+`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。C 的实现、测试和交接文档已完成本地验证，
+正式 A/B/D 接入、课程正式测试集和真实 GitHub 运行场景仍需团队验收。
+本文件不是“整个项目已经全部完成”的声明。
+
+## 需要提交哪些文件
+
+精确清单是 [DELIVERY_FILES.txt](DELIVERY_FILES.txt)，共 **31 个文件**：
+1 个既有文件修改（`local_tools/__init__.py`），30 个新增文件。清单仅包含本次 C 的
+改动，不重复列出仓库中原有且未修改的接口文件。所有路径都相对项目根目录。
+
+| 文件组 | 位置与文件 | 用途 |
+| --- | --- | --- |
+| 入口与组装（2） | `local_tools/__init__.py`、`services.py` | 导出服务，统一创建文件、执行与记忆服务，登记终态交付 |
+| 文件与持久化（3） | `local_tools/local_service.py`、`sandbox.py`、`storage.py` | 文件工具、私有工作空间、不可变产物、交接、证据与 SQLite 状态 |
+| 独立记忆（1） | `local_tools/memory_service.py` | 按 Agent 学习、保存、检索和读取经验 |
+| Python 执行（2） | `local_tools/docker_runner.py`、`_container_bootstrap.py` | 真实断网容器运行、测试及明确产物导出 |
+| Git 执行（8） | `local_tools/git_service.py`、`git_runner.py`、`git_remote.py`、`git_publication.py`、`_git_bootstrap.py`、`_git_network.py`、`_git_askpass.py`、`Dockerfile.git` | 离线提交、受限 HTTPS 推送、凭据隔离和结果核查 |
+| 使用与交接（6） | `local_tools/README.md`、`INTEGRATION.md`、`GIT_DESIGN.md`、`DELIVERY.md`、`DELIVERY_FILES.txt`、`TASKS_AND_COMPATIBILITY.md` | 使用说明、A/B/D 接入、Git 边界、任务与兼容性核对、交付清单 |
+| 测试（9） | `tests/test_local_tools.py`、`test_sandbox.py`、`test_docker_integration.py`、`test_memory.py`、`test_c_integration.py`、`test_git_service.py`、`test_git_integration.py`、`test_git_remote.py`、`git_https_fixture.py` | 文件/代码/记忆、联调、Git 隔离、真实 HTTPS 与故障验证 |
+
+下划线开头的容器驱动与凭据读取文件也必须提交，不能当作临时文件删去。
+`tests/git_https_fixture.py` 是真实 HTTPS 测试所需的辅助文件，也必须一起提交。
+
+## 边界及接口核对
+
+本次没有修改 `contracts.py`、`local_tools/workspace.py`、`local_tools/memory.py`，
+共享数据字段与原 Protocol 签名保持不变。`create_services`、`finalize`、`read_entries`
+是具体实现提供的可信组装辅助入口，接入要求见 [INTEGRATION.md](INTEGRATION.md)。
+
+没有修改 `agents/`、`workflow/`、`external_tools/`、`evaluation/`、`demo/`、主入口或 UI。
+C 不替代 B 作模型决策，不替代 D 定义 Git 工具或评测内容，也不替代 A 认证用户批准。
+`WorkspaceAccess.run_command` 不包含批准记录，A/D 必须绑定并核对具体目标与原 action。
+
+| 交给谁 | 接入时必须处理的事项 |
+| --- | --- |
+| A | 注入 C 服务；在决策前 recall、终态按 Agent 提交 learn；交付下载/评测前 finalize；记忆界面按所属 Agent 读取；审批固定 URL、ref、完整提交、文件清单和摘要 |
+| B | 按 ToolSpec 调用；使用任务路径和完整 ArtifactRef；显式区分 create/update；对 unknown 先核查，不盲目重试 |
+| D | 通过 WorkspaceAccess 读写/执行；解析 Git JSON；None 映射 unknown；核对批准目标与实际配置；按真实引用取评测证据 |
+
+测试中的 DemoAgents、固定来源、模拟 Git 和 ApprovedGitAdapter 都仅用于指定测试。
+其中 HTTPS 测试的 Git 与服务器是真实执行，模型和 D 接入适配器仍不能当作正式团队实现。
+当前 Git 发布能力是独立任务分支的根快照，不包含修改、合并已有源码分支的通用能力。
+
+## 依赖、环境与复现
+
+C 的宿主实现和测试使用 Python 标准库及仓库已有模块，无新增 pip 依赖。
+代码语法兼容目标是 Python 3.10+；实际验证环境为 macOS / Python 3.14 与 Linux 容器。
+目录句柄访问、文件锁等要求 POSIX；原生 Windows 未支持，可在 Linux 环境运行。
+完整应用的模型、界面和外部服务依赖由相应成员负责。
+
+文件与记忆功能不需要 Docker。真实脚本执行和 Git 验证需要 Docker 已启动、官方 Python
+镜像可用，并构建包含凭据读取程序的最新 Git 镜像。运行时不自动下载依赖。
+在项目根目录执行：
+
+```sh
+docker pull python:3.12-slim
+docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local_tools
+NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q
+python3 -B -m demo.checks
+```
+
+未设置两个测试开关时，容器测试会显示 skipped，不能把跳过当作完整验收。
+真实 HTTPS 测试使用临时内部 Docker 网络，不开放宿主机端口、不访问 GitHub、不需要
+个人令牌；测试完成后清理自己创建的容器、卷和网络。
+
+上一轮交付验证在临时干净目录进行：先导出基线提交，再仅复制当时 DELIVERY_FILES.txt 中的
+30 个文件，清空额外 PYTHONPATH 后运行上述完整检查。**129 项测试全部通过、无跳过**，
+原项目 demo.checks 也通过。原工作区交付文件在验证期间未变化，临时目录已删除。
+因此该次验证涵盖清单是否漏文件，而不只是在开发工作区重新运行。
+
+随后新增 [任务与兼容性核对](TASKS_AND_COMPATIBILITY.md)，当前交付为 31 个文件。
+本轮未改运行代码，复验了 4 项 C 交接测试、原 Demo 后端与 Streamlit 界面检查，均通过；
+并核对 9 个公共方法参数、9 个工具 schema 及语法。完整任务、接入阻塞和未验证范围见该文件。
+模拟界面通过不代表正式 UI 已接入 C，不能将其作为全项目完成的证据。
+
+## 已做的上传前检查
+
+- 待提交内容仅在 `local_tools/` 和 `tests/`，公共协议和其他成员文件无差异。
+- 精确清单与工作区全部待提交文件逐一对应，不依赖目录通配暂存。
+- 检查源码语法、UTF-8、文本格式、文档引用与运行依赖。
+- 检查提交文件中的私钥块、常见令牌格式及含凭据 URL。命中的
+  `tests/test_git_remote.py` 中 `example.com` 地址是验证拒绝行为的固定假凭据；
+  HTTPS 夹具中的固定测试口令仅在临时内部服务使用，未发现本次需要移除的真实凭据。
+  这是对当前交付文件的检查，不是对整台电脑或未来新增文件的保证。
+- `runs/` 与 `__pycache__/` 已被原 `.gitignore` 排除。清单不包含数据库、工作产物、日志、
+  `.env`、令牌、私钥、证书、Docker 镜像或卷。
+
+2026-11-15 的只读远端查询确认：远端 `dev-c` 与本地 HEAD 均为
+`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。GitHub 连接器当时不能读取该仓库，
+本地 `git ls-remote` 查询成功。该结果不证明账号具有写入权限；实际上传前还应重新确认
+分支状态和登录。当前工作副本没有暂存、commit 或 push 这些交付文件。
+
+## 确认后怎样提交和上传
+
+下面是之后获得确认才执行的步骤，本轮仅准备说明与清单。
+这里上传的是 C 模块源码，与应用运行时的 Git 产物发布是不同流程。
+
+先在正确的本地项目目录检查分支、远端和工作区：
+
+```sh
+git branch --show-current
+git remote -v
+git status --short
+git ls-remote --exit-code --heads origin dev-c
+```
+
+应确认当前分支为 `dev-c`，origin 为 `https://github.com/TIANTX123/NLP-Final-Project.git`。
+若远端已有新提交，先核对并整合变化；不要覆盖同学的工作或强制推送。
+获准创建本地提交后，仅按精确清单暂存并检查：
+
+```sh
+git add --pathspec-from-file=local_tools/DELIVERY_FILES.txt
+git diff --cached --name-status
+git diff --cached --check
+git diff --cached --stat
+git diff --cached
+git commit -m "Implement C local tools, memory and isolated execution"
+```
+
+暂存文件应与清单一致；若此前暂存了其他文件，先单独核对，不要一起提交。
+`git commit` 只保存到本地。获得上传确认后，再检查远端并推送：
+
+```sh
+git fetch origin
+git log --oneline HEAD..origin/dev-c
+# 上面没有尚未整合的远端提交，并且提交内容已确认时：
+git push origin HEAD:dev-c
+```
+
+如果有远端新提交、登录失败、权限不足或分支保护限制，应根据实际原因处理，不使用
+`--force` 绕过。推送成功后核对 GitHub 的 dev-c 提交与文件，再按团队要求发起合并请求。
+不要把整个电脑目录、旧下载目录、运行数据或 Docker 状态一起上传。
