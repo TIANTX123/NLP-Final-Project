@@ -6,6 +6,8 @@
 固定 HTTPS 目标的受限推送、认证与不确定结果核查。已在内部 HTTPS 测试远端验收，
 正式 A/D 接入和真实 GitHub 验收仍待完成。Python 沙箱继续断网，不接触 Git 卷或凭据。
 现有 `workspace.py`、`memory.py` 和 `contracts.py` 的协议没有修改。
+可选 `DockerAppRunner` 提供持续应用、本机 URL、持久业务数据与数据快照导出，见
+[应用运行与持久数据交接](APPLICATIONS.md)。它独立于限时脚本通道，默认不启用。
 
 整体组装、界面接入、任务路径及真实 Git 缺口见 [联调交接说明](INTEGRATION.md)。
 提交范围、环境复现和源码上传步骤见 [C 交付清单](DELIVERY.md)；
@@ -39,7 +41,8 @@ local = FileLocalTools(
 )
 ```
 
-省略 `runner` 时仅提供文件工具，不调用 Docker。配置 runner 时仍是惰性启动，
+同时省略 `runner`、`git_runner`、`app_runner` 时仅提供文件工具，不调用 Docker。
+配置 runner 时仍是惰性启动，
 首次执行解析本地镜像的内容 ID，后续固定使用该 ID；也可以直接配置镜像 digest。
 程序不自动下载镜像、不启动 Docker Desktop，也不会失败后退回宿主机执行。
 
@@ -73,8 +76,10 @@ py -3 -B -m unittest discover -s tests -p test_platform_compat.py -v
 # 先准备镜像；再执行全量检查
 docker pull python:3.12-slim
 docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local_tools
+docker build --pull=false -f local_tools/Dockerfile.app -t nlp-c-app:local local_tools
 $env:NLP_C_DOCKER_TESTS = '1'
 $env:NLP_C_GIT_TESTS = '1'
+$env:NLP_C_APP_TESTS = '1'
 py -3 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
@@ -92,8 +97,9 @@ Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://lear
 
 除 `limit` 为整数、`files` 为字符串数组外，工具参数使用字符串。
 未标注可选的字段均必填，不接受额外字段。
-完整 schema 由 `list_tools()` 返回；脚本工具只在配置执行后端时公布。
-工具仅操作已授权文件/断网容器，`requires_approval=False`；联网或推送不在这些工具中。
+完整 schema 由 `list_tools()` 返回；脚本工具、应用工具仅在配置各自后端时公布。
+工具的 `requires_approval=False`；应用只发布本机 URL，应用主动连接受到限制。
+Git 的远端发布仍通过单独的可信 A/D 审批通道，不在这些工具中。
 
 | 工具 | 参数 | 成功结果 |
 | --- | --- | --- |
@@ -108,8 +114,13 @@ Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://lear
 | `inspect_input` | `path` | 行数、空行数、字节数、空白和大写检测 |
 | `test_script` | `script`, `path`；可选 `test_file`, `files` | 实际退出码、日志、测试运行/通过/失败/错误/跳过数量 |
 | `run_script` | `script`, `path`；可选 `mode`, `output`, `files` | 实际退出码、日志和指定输出的产物引用 |
+| `start_app` | `app_id`, `script`；可选 `files` | 持续应用状态、本机 URL、数据保留状态 |
+| `app_status` | `app_id` | 当前运行状态及最新 URL |
+| `stop_app` | `app_id` | 停止服务，保留业务数据 |
+| `export_app_data` | `app_id`, `path`, `output` | 从已停止的应用导出 JSON/CSV 或 SQLite 表快照为本任务产物 |
 
-`path` 使用相对 POSIX 路径，例如 `notes/report.md`。支持 `.md`、`.txt`、`.html`、`.py`，
+工作文件 `path` 使用相对 POSIX 路径，例如 `notes/report.md`，支持 `.md`、`.txt`、`.html`、
+`.py`、`.json`、`.csv`；`export_app_data.path` 则相对应用 `/data`，允许 `.sqlite3` 转 JSON。
 内容为 UTF-8；单文件大小默认最多 2 MiB，可由可信组装代码配置。
 路径中的绝对路径、空段、`.`、`..`、反斜杠、控制字符及冒号被拒绝。
 符号链接、硬链接、目录文件和其他特殊文件不能通过文件工具读写。
@@ -186,8 +197,9 @@ UTF-8 和链接拒绝限制，不会因显式选择而放宽限制。依赖未�
 读数据使用完整相对路径。通用 `run_command` 采用同样的脚本任务目录范围，协议没有
 `files` 参数；它的跨任务依赖应先显式复制到脚本任务目录，或改用上述脚本工具。
 
-本阶段保证已保存代码/文档的跨任务读取与复用；应用持续运行、URL 和预约/取消等业务数据
-持久化仍属于下一阶段，不能由文件历史能力推断已经实现。
+已保存代码/文档可跨任务读取与复用。应用持续运行、URL 和业务持久数据使用独立的
+[应用通道](APPLICATIONS.md)，不是 `run_script` 的隐式回写；预约/取消记录仍须 B 的
+应用代码写入 DATA_DIR，C 不会从未记录的事件中自动还原业务数据。
 
 ## 脚本入口与真实测试
 
@@ -501,7 +513,8 @@ D 仍需独立核验实际产物。
 ### 持久化与故障
 
 与文件服务共用 `state.sqlite3`，新增 memories、memory_terms、memory_evidence、memory_learning 表。
-存储版本支持从 1/2/3 事务性升级到 4（2 加入记忆，3 加入 Git 状态，4 加入发布记录），保留已有文件快照、
+存储版本支持从 1/2/3/4 事务性升级到 5（2 加入记忆，3 加入 Git 状态，4 加入发布记录，
+5 加入应用登记），保留已有文件快照、
 操作记录和交付记录；新旧版本 C 代码
 不应同时操作已经升级的目录。学习与索引写入同一事务，多实例重复提交不会重复插入。
 SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方式，便于单独记录
@@ -511,8 +524,9 @@ SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方
 
 ```text
 runs/c/
-├── state.sqlite3                # 快照、执行/交付、记忆、Git 卷绑定与冻结候选
+├── state.sqlite3                # 快照、执行/交付、记忆、Git 与应用资源登记
 ├── git-locks/                   # 启用 Git 时的跨进程任务锁
+├── app-locks/                   # 启用应用时的跨进程生命周期锁
 └── workspaces/
     └── <agent_id 的 SHA-256>/   # 真实可修改文件
 ```
@@ -522,6 +536,7 @@ runs/c/
 Python 容器仅取得当前 Agent 的文件副本，不挂载宿主机目录；Git 容器另挂载任务专用卷。
 真实 Git 对象保存在 Docker 卷内，不在源码目录的 `.git` 中。备份 Git 运行状态需同时
 保存 SQLite 和登记的 Docker 卷；不要只删其中一端。测试仅清理本次创建的临时卷。
+应用数据另在自己的 Docker 卷中，启动、停止、重启和备份要求见 APPLICATIONS.md。
 本实现不对同一操作系统账号直接篡改运行目录提供防护。
 快照和执行记录目前保留，不自动回收；大规模长期运行的配额/归档策略尚未实现。
 
@@ -542,8 +557,11 @@ NLP_C_DOCKER_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_docker_in
 # 先构建 Git 镜像，再运行离线及内部 HTTPS Git 测试
 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_git_*.py' -v
 
-# 所有检查，包括两类真实容器测试及 C 联调
-NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+# 先构建应用镜像，再运行持续应用与预约数据测试
+NLP_C_APP_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_app_integration.py' -v
+
+# 所有检查，包括脚本、Git/HTTPS、持续应用和 C 联调
+NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 NLP_C_APP_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 显式开启后，缺少 Docker/镜像会令测试失败，不会被当成跳过或成功。

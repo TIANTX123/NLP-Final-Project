@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python",
-               ".html": "text/html"}
+               ".html": "text/html", ".json": "application/json", ".csv": "text/csv"}
 
 
 class AccessDenied(PermissionError):
@@ -45,7 +45,7 @@ def relative_parts(path: str) -> tuple[str, ...]:
 def path_parts(path: str) -> tuple[str, ...]:
     parts = relative_parts(path)
     if PurePosixPath(path).suffix not in MEDIA_TYPES:
-        raise ValueError("支持 .md、.txt、.html 文档及 .py 脚本。")
+        raise ValueError("支持 .md、.txt、.html 文档、.json/.csv 数据及 .py 脚本。")
     return parts
 
 

@@ -69,7 +69,8 @@ A 在调用 recall 时应保留编号的所属 Agent，供展示使用。`TaskRu
 相对名称，不要假定它永远只是文件名。最终 `Finish.artifacts` 需要保留 C 返回的真实引用。
 
 工具以 `list_tools()` 为准；新增 `list_files.limit` 为整数、脚本 `files` 为路径数组，
-其余字段仍为字符串，C 会再次校验。配置 Docker 后共 11 个工具，未配置时为 9 个。
+其余字段仍为字符串，C 会再次校验。基础文件工具 9 个；配置 DockerRunner 加 2 个，
+配置 DockerAppRunner 再加 4 个（全部启用共 15 个）。
 `unknown` 必须先核查结果，不能直接重试；新的一次实际观察/执行应使用新的 `action_id`。
 `test_script` 的默认清洗测试是一种明确任务约定；通用脚本应提供适当的 `test_file`。
 
@@ -83,7 +84,20 @@ B 使用 `list_files({"prefix":"tasks"})` 逐层发现历史文件，用 `read_f
 模块须列入 `files`（精确清单会替换自动目录打包），或先复制到任务目录。相对路径仍完整
 保留。旧式根目录脚本不改变默认打包语义；A/B 应优先采用任务路径避免历史耗尽快照预算。
 HTML 的读写、共享、复用及交付已在 C 开放，MIME 为 `text/html`；B 的提示词和 A 的
-下载/隔离预览仍由对应成员接入。本阶段不实现应用常驻和预约/取消业务数据持久化。
+下载/隔离预览仍由对应成员接入。
+
+## A/B：持续应用与业务数据
+
+A 在可信组装处显式传入 `app_runner=DockerAppRunner()`；不改公共 Protocol。B 生成的
+应用监听 PORT、把事务数据写入 DATA_DIR，并保留取消事件。应用启动、状态、停止和数据
+导出通过新增 ToolSpec 调用，详细参数及示例见 [APPLICATIONS.md](APPLICATIONS.md)。
+停止/重建容器保留私有数据；Task2 可显式停止后导出 JSON/CSV/SQLite 快照，或以同一 app_id
+更新应用代码来复用原数据库。跨 Agent 仍通过导出产物的 share_artifact 交接。
+
+URL 位于 start_app/app_status 的 ToolResult.data，A 负责在 UI 显示最新本机链接；不要
+把 URL 当 ArtifactRef，也不要把旧启动结果中的端口永久缓存。只有导出的数据文件按原
+finalize/read_evidence 流程交付。HTTP 入口是本机单用户演示，不包含通用用户登录；
+多用户/公网发布另行设计。D 应实际验证业务功能和记录，不能只看进程或网页返回 200。
 
 ## D：文件、执行与评测
 

@@ -108,6 +108,14 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertEqual(self.inspect(row, "ls-tree", "-r", "--name-only", result["commit_id"]), b"slides.html\n")
         self.assertEqual(self.inspect(row, "show", result["commit_id"] + ":slides.html"), content)
 
+    def test_exported_json_csv_are_supported_in_git_candidates(self):
+        self.ws.write_file("tasks/t1/data.json", b'{"cancelled":1}')
+        self.ws.write_file("tasks/t1/events.csv", b"id,status\n1,cancelled\n")
+        result = self.commit(paths=("data.json", "events.csv"))
+        row, = self.rows()
+        self.assertEqual(self.inspect(row, "show", result["commit_id"] + ":data.json"), b'{"cancelled":1}')
+        self.assertEqual(self.inspect(row, "show", result["commit_id"] + ":events.csv"), b"id,status\n1,cancelled\n")
+
     def test_other_agents_and_tasks_use_separate_persistent_repositories(self):
         first = self.commit()
         other = self.local.workspace_for("researcher")

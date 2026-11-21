@@ -13,10 +13,12 @@ from local_tools.storage import Storage
 from local_tools.docker_runner import DockerRunner, SandboxUnavailable
 from local_tools.git_runner import DockerGitRunner
 from local_tools.git_service import GitService
+from local_tools.app_runner import DockerAppRunner
+from local_tools.app_service import AppService, APP_TOOLS
 
 
 TOOLS = {
-    "create_file": ("创建 UTF-8 .md/.txt/.html 文档或 .py 脚本；已有文件不会被覆盖。", ("path", "text")),
+    "create_file": ("创建 UTF-8 .md/.txt/.html 文档、.json/.csv 数据或 .py 脚本；已有文件不会被覆盖。", ("path", "text")),
     "read_file": ("读取当前 Agent 的工作文件。", ("path",)),
     "list_files": ("分页列出当前 Agent 的一个目录及最新保存的产物引用。prefix 为空字符串表示根目录；按返回的目录逐层查看历史任务。",
                    ("prefix",)),
@@ -33,9 +35,10 @@ TOOLS = {
     "run_script": ("在断网容器运行脚本并交付指定输出。默认调用 clean(text)；mode=cli 按脚本、输入路径、输出路径运行。",
                    ("script", "path")),
 }
+TOOLS.update(APP_TOOLS)
 SCRIPT_TOOLS = {"test_script", "run_script"}
 OPTIONAL_FIELDS = {"test_script": ("test_file", "files"), "run_script": ("mode", "output", "files"),
-                   "list_files": ("after", "limit")}
+                   "list_files": ("after", "limit"), "start_app": ("files",)}
 
 
 def _field_schema(field):
@@ -99,7 +102,8 @@ class FileLocalTools:
     def __init__(self, root: str | Path, agent_ids: Iterable[str], *,
                  max_file_bytes: int = 2 * 1024 * 1024,
                  runner: DockerRunner | None = None,
-                 git_runner: DockerGitRunner | None = None) -> None:
+                 git_runner: DockerGitRunner | None = None,
+                 app_runner: DockerAppRunner | None = None) -> None:
         if isinstance(agent_ids, str):
             raise ValueError("agent_ids 必须是 Agent 标识集合。")
         ids = tuple(agent_ids)
@@ -111,6 +115,7 @@ class FileLocalTools:
             raise ValueError("max_file_bytes 必须为正整数。")
         self._storage = Storage(root)
         self._runner = runner
+        self._apps = AppService(self._storage, app_runner) if app_runner is not None else None
         git_service = GitService(self._storage, git_runner) if git_runner is not None else None
         self._workspaces = {
             agent_id: FileWorkspace(self._storage, agent_id, max_file_bytes, runner, git_service)
@@ -126,7 +131,8 @@ class FileLocalTools:
             "required": list(fields),
             "additionalProperties": False,
         }, False) for name, (description, fields) in TOOLS.items()
-            if self._runner is not None or name not in SCRIPT_TOOLS)
+            if (self._runner is not None or name not in SCRIPT_TOOLS)
+            and (self._apps is not None or name not in APP_TOOLS))
 
     def workspace_for(self, agent_id: str) -> FileWorkspace:
         _identifier(agent_id)
@@ -169,12 +175,17 @@ class FileLocalTools:
                     return _result(old["result_json"])
                 db.execute("INSERT INTO operations VALUES (?, ?, ?, NULL)",
                            (request.task_id, request.action_id, encoded))
-            if request.tool_name in SCRIPT_TOOLS:
+            if request.tool_name in SCRIPT_TOOLS or request.tool_name in APP_TOOLS:
                 # Container runtime is deliberately outside the SQLite write lock:
                 # unrelated Agents can keep working while this script executes.
                 try:
-                    result = self._execute_script(request)
-                except AccessDenied as error:
+                    if request.tool_name in APP_TOOLS:
+                        if self._apps is None:
+                            raise SandboxUnavailable("未配置 DockerAppRunner，不能管理应用。")
+                        result = self._apps.execute(self.workspace_for(request.agent_id), request)
+                    else:
+                        result = self._execute_script(request)
+                except PermissionError as error:
                     result = self._failure(request, "denied", str(error))
                 except (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable) as error:
                     result = self._failure(request, "failed", str(error))
@@ -199,7 +210,10 @@ class FileLocalTools:
         except (OSError, sqlite3.Error):
             # Files and SQLite are not a single atomic transaction. Preserve the
             # pending journal on uncertain IO failures instead of retrying a write.
-            return self._failure(request, "unknown", "存储操作未能确认完成；请检查运行目录与操作记录，勿直接重试副作用。")
+            message = ("应用操作结果未能确认；请用新的 action_id 调用 app_status 核查，勿盲目重试。"
+                       if request.tool_name in APP_TOOLS else
+                       "存储操作未能确认完成；请检查运行目录与操作记录，勿直接重试副作用。")
+            return self._failure(request, "unknown", message)
 
     def _dispatch(self, db, request: ToolRequest) -> ToolResult:
         workspace = self.workspace_for(request.agent_id)
