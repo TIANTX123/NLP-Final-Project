@@ -1,4 +1,4 @@
-"""external_tools 自检：离线验证工具目录、分发、搜索回退、下载落盘与 git 序列。
+"""external_tools 自检：离线验证工具目录、分发、搜索回退与下载落盘。
 
 运行（仓库根目录）：
     conda run -n NLPmultiAgents python -m external_tools.test_service
@@ -13,21 +13,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import ArtifactRef, ToolRequest
 from external_tools.service import RealExternalTools
-from local_tools.workspace import CommandResult
 
 
 class FakeWorkspace:
     """记录调用的最小假沙箱：不触碰真实文件系统与进程。"""
 
-    def __init__(self, command_results=()):
+    def __init__(self):
         self.written = []    # (relative_path, content)
-        self.commands = []   # argv 序列
-        self.read_calls = [] # read_artifact 的 artifact_id 序列
         self.artifacts = {}  # artifact_id -> bytes
-        self._results = list(command_results)
 
     def read_artifact(self, artifact_id):
-        self.read_calls.append(artifact_id)
         if artifact_id not in self.artifacts:
             raise KeyError(artifact_id)
         return self.artifacts[artifact_id]
@@ -39,10 +34,8 @@ class FakeWorkspace:
         return ref
 
     def run_command(self, argv, timeout_seconds):
-        self.commands.append(argv)
-        if self._results:
-            return self._results.pop(0)
-        return CommandResult(0, "", "", False)
+        # D 不再实现 Git 工具，正常流程不应出现任何命令调用。
+        raise AssertionError(f"外部工具不应调用 run_command：{argv}")
 
 
 def make_request(tool_name, **arguments):
@@ -52,15 +45,24 @@ def make_request(tool_name, **arguments):
 def test_tool_catalog():
     tools = RealExternalTools()
     specs = {spec.name: spec for spec in tools.list_tools()}
-    assert set(specs) == {"search", "download", "git_commit", "git_push"}
-    assert specs["git_push"].requires_approval is True
-    for name, spec in specs.items():
-        if name != "git_push":
-            assert not spec.requires_approval
+    assert set(specs) == {"search", "download"}
     for spec in specs.values():
+        assert not spec.requires_approval
         schema = spec.input_schema
         assert set(schema["required"]) <= set(schema["properties"])
         assert all(field["type"] == "string" for field in schema["properties"].values())
+
+
+def test_git_tools_not_declared():
+    # Git 全部以 C 为准：D 不声明、不实现任何 git_* 工具，请求直接被拒。
+    tools = RealExternalTools()
+    for name, arguments in (
+        ("git_commit", {"artifact_id": "a", "message": "m"}),
+        ("git_push", {"target": "origin", "commit_id": "abc"}),
+    ):
+        result = tools.execute(make_request(name, **arguments), FakeWorkspace())
+        assert result.status == "failed" and "未知外部工具" in result.error
+        assert (result.task_id, result.action_id) == ("task-1", "action-1")
 
 
 def test_result_ids_always_echoed():
@@ -165,79 +167,6 @@ def test_download_respects_filename():
         make_request("download", source="https://example.com/a", filename="notes.md"), FakeWorkspace(),
     )
     assert result.artifacts[0].name == "notes.md"
-
-
-def test_git_commit_sequence():
-    workspace = FakeWorkspace(command_results=(
-        CommandResult(0, "", "", False),
-        CommandResult(0, "", "", False),
-        CommandResult(0, "abc123def456\n", "", False),
-    ))
-    workspace.artifacts["artifact-9"] = b"data"
-    result = RealExternalTools().execute(
-        make_request("git_commit", artifact_id="artifact-9", message="Add report"), workspace,
-    )
-    assert result.status == "succeeded" and result.data["commit_id"] == "abc123def456"
-    assert workspace.read_calls == ["artifact-9"]
-    assert workspace.commands == [
-        ("git", "add", "-A"),
-        ("git", "commit", "-m", "Add report"),
-        ("git", "rev-parse", "HEAD"),
-    ]
-
-
-def test_git_commit_with_path():
-    workspace = FakeWorkspace(command_results=(CommandResult(0, "", "", False),) * 3)
-    workspace.artifacts["a"] = b"x"
-    result = RealExternalTools().execute(
-        make_request("git_commit", artifact_id="a", message="m", path="docs/a.md"), workspace,
-    )
-    assert result.status == "succeeded"
-    assert workspace.commands[0] == ("git", "add", "--", "docs/a.md")
-
-
-def test_git_commit_failure_and_timeout():
-    workspace = FakeWorkspace(command_results=(
-        CommandResult(0, "", "", False),
-        CommandResult(1, "", "nothing to commit", False),
-    ))
-    workspace.artifacts["a"] = b"x"
-    result = RealExternalTools().execute(
-        make_request("git_commit", artifact_id="a", message="m"), workspace,
-    )
-    assert result.status == "failed" and result.error == "nothing to commit"
-
-    workspace = FakeWorkspace(command_results=(CommandResult(None, "", "", True),))
-    workspace.artifacts["a"] = b"x"
-    result = RealExternalTools().execute(
-        make_request("git_commit", artifact_id="a", message="m"), workspace,
-    )
-    assert result.status == "failed" and "超时" in result.error
-
-
-def test_git_commit_unreadable_artifact():
-    result = RealExternalTools().execute(
-        make_request("git_commit", artifact_id="missing", message="m"), FakeWorkspace(),
-    )
-    assert result.status == "failed" and "产物不可读" in result.error
-
-
-def test_git_push():
-    workspace = FakeWorkspace(command_results=(CommandResult(0, "To github.com\n", "", False),))
-    result = RealExternalTools().execute(
-        make_request("git_push", target="origin/main", commit_id="abc123"), workspace,
-    )
-    assert result.status == "succeeded"
-    assert result.data["remote"] == "origin/main"
-    assert result.data["commit_id"] == "abc123"
-    assert result.data["confirmed"] is True
-    assert workspace.commands == [("git", "push", "origin/main", "abc123")]
-
-    workspace = FakeWorkspace(command_results=(CommandResult(1, "", "rejected", False),))
-    result = RealExternalTools().execute(
-        make_request("git_push", target="origin/main", commit_id="abc123"), workspace,
-    )
-    assert result.status == "failed" and result.error == "rejected"
 
 
 def main():

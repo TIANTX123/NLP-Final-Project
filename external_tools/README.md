@@ -1,19 +1,17 @@
 # 外部工具模块说明（成员 D）
 
-> **具体实现类为 `RealExternalTools`**——本目录的 `ExternalTools` 只是 `typing.Protocol` 接口本体（方法体为 `...`）。装配方（`workflow/engine.py:create_workflow(...)` 与引擎调度）必须传入 `external_tools/service.py:RealExternalTools()` 的**实例**；误传 Protocol 类本身，运行期只会得到空方法。契约文档（`Interfaces.md`、`Function_Interface.md`）以接口名指称，未写明具体类名，装配时认准 `RealExternalTools`。
+> **具体实现类为 `RealExternalTools`**——本目录的 `ExternalTools` 只是 `typing.Protocol` 接口本体（方法体为 `...`）。装配方必须传入 `external_tools/service.py:RealExternalTools()` 的**实例**（经 C 的适配器包裹，见下文「Git 与装配」）；误传 Protocol 类本身，运行期只会得到空方法。契约文档（`Interfaces.md`、`Function_Interface.md`）以接口名指称，未写明具体类名，装配时认准 `RealExternalTools`。
 
-职责：联网搜索、数据获取与 Git 操作。调用链：`workflow/engine.py:Workflow.run_until_blocked(...)` 先经 `local_tools/workspace.py:LocalTools.workspace_for(agent_id)` 取得沙箱，再以 `(request, workspace)` 调用 `execute(...)`；`list_tools()` 在引擎初始化时被收集。
+职责：联网搜索与数据获取。Git 全部由 C 提供。调用链：`workflow/engine.py:Workflow.run_until_blocked(...)` 先经 `local_tools/workspace.py:LocalTools.workspace_for(agent_id)` 取得沙箱，再以 `(request, workspace)` 调用 `execute(...)`；`list_tools()` 在引擎初始化时被收集。
 
 ## 工具目录
 
-`list_tools()` 声明四个工具。`input_schema` 全部为字符串参数且 `required ⊆ properties`，与引擎参数校验（`demo/workflow.py` 的 `_valid_arguments` 形状）兼容；`git_push` 必须授权（HITL，引擎在执行前生成绑定 `action_id` 的 `HumanRequest`）。
+`list_tools()` 声明两个工具。`input_schema` 全部为字符串参数且 `required ⊆ properties`，与引擎参数校验（`demo/workflow.py` 的 `_valid_arguments` 形状）兼容；两个工具都不需要授权（HITL 授权仅存在于 C 适配器提供的 Git 工具上）。
 
 | 工具 | 必填参数 | 可选参数 | 授权 | 返回 `data` 键 |
 | --- | --- | --- | --- | --- |
 | `search` | `query` | — | 否 | `provider`、`primary`、`backup`、`results`、`attempts` |
 | `download` | `source` | `filename`、`backup_url` | 否 | `via`、`source`、`title`、`bytes`、`attempts` |
-| `git_commit` | `artifact_id`、`message` | `path` | 否 | `commit_id` |
-| `git_push` | `target`、`commit_id` | — | **是** | `remote`、`commit_id`、`confirmed`、`output` |
 
 容错模式对齐 demo：`search` 按 DeepSeek Search API → `ddgs` → Wikipedia 依次回退；`download` 按 DeepSeek Fetch API（Markdown，存 `.md`）→ 直连 GET（存 `.txt`）回退，再按可选 `backup_url` 回退；全部失败时错误汇总写入 `ToolResult.error`。
 
@@ -40,27 +38,29 @@
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m external_tools.test_service` | 离线 | 14 项：工具目录与授权标记、分发与未知工具、搜索回退顺序、下载落盘通道、git 序列与错误映射（搜索来源与下载通道用注入的假实现，不发网络请求） |
+| `python -m external_tools.test_service` | 离线 | 10 项：工具目录与授权标记（不含 `git_*`）、分发与未知工具（含 Git 请求被拒）、搜索回退顺序、下载落盘通道（搜索来源与下载通道用注入的假实现，不发网络请求） |
 | `python -m external_tools.live_check` | 联网 | 真实冒烟 search → download → write_file；先 `export DEEPSEEK_API_KEY=<你的key>`，脚本只输出 present/absent，绝不输出明文 |
 
 两个文件同时兼容 pytest 收集。
 
-## D→C 沙箱命令契约
+## Git 与装配
 
-Git 一律经 `local_tools/workspace.py:WorkspaceAccess.run_command(argv, timeout_seconds)` 执行，不引入 gitpython。C 实现沙箱时需支持以下 argv，且**命令工作目录 = 该 Agent 沙箱根**、沙箱根已 `git init` 并预配 `user.name` / `user.email`（由 C/A 负责初始化）：
+**D 不实现、不声明任何 `git_*` 工具。** Git 全部以 C 为准：装配时用 C 的适配器包裹本模块实例，由 `local_tools/git_adapter.py:GitToolsAdapter` 接管 `git_commit` / `git_push` / `git_status` 及其授权——`prepare_approval` / `record_reply` 两个可信入口由 A 接入，非 Git 工具原样委托 D。`unknown` 保留、先 `git_status` 核查再决定后续、批准绑定（仓库 / 分支 / 提交编号 / 文件清单）均由适配器承担，详见 `local_tools/GIT_ADAPTER.md`。
 
-| argv | 超时 |
-| --- | --- |
-| `("git", "add", "-A")` 或 `("git", "add", "--", <沙箱内相对路径>)` | 10s |
-| `("git", "commit", "-m", <message>)` | 30s |
-| `("git", "rev-parse", "HEAD")` | 10s |
-| `("git", "push", <target>, <commit_id>)` | 60s |
+```python
+from local_tools import DockerGitRunner, GitRemote, create_services
+from external_tools.service import RealExternalTools
 
-错误映射：`exit_code != 0` → `failed`，`error` 取 `stderr`（缺省用 stdout）；`timed_out` → `failed`「命令超时：…」。
+remote = GitRemote(repository_url, credential_provider=credential_provider)
+c = create_services("runs/c", agent_ids, git_runner=DockerGitRunner(remote=remote))
+external = c.external_tools(RealExternalTools())  # D 实例放入原 external_tools 槽位
+# 将 external 注入 create_workflow(...) 的 external_tools 参数。
+# B 使用 external.list_tools() 返回的动态 schema（D 的 search/download + C 的 git_*）。
+```
 
 ## 与 demo 的对齐关系
 
-工具名、调用时序与主/备回退对齐 `demo/services.py:DemoExternalTools`；差异是参数 schema 真实化（`query` / `source` / `filename` / `backup_url` / `message` / `path` / `target` / `commit_id`）。B 编写 agent 决策时以本表为准，不要沿用 demo 的 `platform` / 固定 `source` 值。
+`search` / `download` 的调用时序与主/备回退对齐 `demo/services.py:DemoExternalTools`；参数 schema 真实化（`query` / `source` / `filename` / `backup_url`）。demo 中的模拟 `git_commit` / `git_push` 仅作历史行为参照——正式 Git 工具由 C 的适配器按 `local_tools/git_contract.py` 的 schema 提供（参数与返回格式以 C 的契约为准），B 编写 agent 决策时以适配器实际公布的动态 schema 为准，不要沿用 demo 的 `platform` / 固定 `source` 值。
 
 ## 密钥安全
 
@@ -70,20 +70,18 @@ Git 一律经 `local_tools/workspace.py:WorkspaceAccess.run_command(argv, timeou
 
 # External Tools Module Guide (Member D)
 
-> **The concrete class is `RealExternalTools`** — `ExternalTools` in this directory is only a `typing.Protocol` interface (method bodies are `...`). Assemblers (`workflow/engine.py:create_workflow(...)` and the engine dispatch) must pass an **instance of `external_tools/service.py:RealExternalTools()`**; passing the Protocol class itself yields empty `...` methods at runtime. The contract docs (`Interfaces.md`, `Function_Interface.md`) refer to interface names only — wire up `RealExternalTools`.
+> **The concrete class is `RealExternalTools`** — `ExternalTools` in this directory is only a `typing.Protocol` interface (method bodies are `...`). Assemblers must pass an **instance of `external_tools/service.py:RealExternalTools()`** (wrapped by C's adapter, see "Git and assembly" below); passing the Protocol class itself yields empty `...` methods at runtime. The contract docs (`Interfaces.md`, `Function_Interface.md`) refer to interface names only — wire up `RealExternalTools`.
 
-Scope: web search, data retrieval, and Git operations. Call chain: `workflow/engine.py:Workflow.run_until_blocked(...)` first obtains a sandbox via `local_tools/workspace.py:LocalTools.workspace_for(agent_id)`, then calls `execute(request, workspace)`; `list_tools()` is collected once at engine initialization.
+Scope: web search and data retrieval. Git is provided entirely by C. Call chain: `workflow/engine.py:Workflow.run_until_blocked(...)` first obtains a sandbox via `local_tools/workspace.py:LocalTools.workspace_for(agent_id)`, then calls `execute(request, workspace)`; `list_tools()` is collected once at engine initialization.
 
 ## Tool catalog
 
-`list_tools()` declares four tools. Every `input_schema` uses string-only parameters with `required ⊆ properties`, matching the engine's argument validation (the `_valid_arguments` shape in `demo/workflow.py`); `git_push` requires approval (HITL — the engine raises a `HumanRequest` bound to `action_id` before execution).
+`list_tools()` declares two tools. Every `input_schema` uses string-only parameters with `required ⊆ properties`, matching the engine's argument validation (the `_valid_arguments` shape in `demo/workflow.py`); neither tool requires approval (HITL approval exists only on the Git tools provided by C's adapter).
 
 | Tool | Required args | Optional args | Approval | Result `data` keys |
 | --- | --- | --- | --- | --- |
 | `search` | `query` | — | no | `provider`, `primary`, `backup`, `results`, `attempts` |
 | `download` | `source` | `filename`, `backup_url` | no | `via`, `source`, `title`, `bytes`, `attempts` |
-| `git_commit` | `artifact_id`, `message` | `path` | no | `commit_id` |
-| `git_push` | `target`, `commit_id` | — | **yes** | `remote`, `commit_id`, `confirmed`, `output` |
 
 Failure handling mirrors the demo: `search` falls back DeepSeek Search API → `ddgs` → Wikipedia; `download` falls back DeepSeek Fetch API (Markdown, saved as `.md`) → direct GET (saved as `.txt`), then the optional `backup_url`; when everything fails, the collected errors go into `ToolResult.error`.
 
@@ -110,27 +108,29 @@ Failure handling mirrors the demo: `search` falls back DeepSeek Search API → `
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m external_tools.test_service` | offline | 14 checks: tool catalog and approval flags, dispatch and unknown tools, search fallback order, download write path, git sequences and error mapping (search sources and download channels are injected fakes — no network) |
+| `python -m external_tools.test_service` | offline | 10 checks: tool catalog and approval flags (no `git_*`), dispatch and unknown tools (including rejected Git requests), search fallback order, download write path (search sources and download channels are injected fakes — no network) |
 | `python -m external_tools.live_check` | online | real smoke search → download → write_file; run `export DEEPSEEK_API_KEY=<your key>` first; the script only prints present/absent, never the secret |
 
 Both files are also collectable by pytest.
 
-## D→C sandbox command contract
+## Git and assembly
 
-Git always goes through `local_tools/workspace.py:WorkspaceAccess.run_command(argv, timeout_seconds)` — no gitpython. C's sandbox implementation must support the following argv sequences, with the **working directory set to the agent's sandbox root**, which must be a `git init`-ed repo with `user.name` / `user.email` preconfigured (initialized by C/A):
+**D does not implement or declare any `git_*` tools.** Git follows C's implementation exclusively: at assembly time wrap this module's instance with C's adapter — `local_tools/git_adapter.py:GitToolsAdapter` takes over `git_commit` / `git_push` / `git_status` and their approval — the two trusted hooks `prepare_approval` / `record_reply` are wired by A, and non-Git tools are delegated to D unchanged. Preserving `unknown`, read-only verification via `git_status` before any follow-up, and approval binding (repository / ref / commit id / file manifest) are all handled by the adapter; see `local_tools/GIT_ADAPTER.md`.
 
-| argv | Timeout |
-| --- | --- |
-| `("git", "add", "-A")` or `("git", "add", "--", <relative path in sandbox>)` | 10s |
-| `("git", "commit", "-m", <message>)` | 30s |
-| `("git", "rev-parse", "HEAD")` | 10s |
-| `("git", "push", <target>, <commit_id>)` | 60s |
+```python
+from local_tools import DockerGitRunner, GitRemote, create_services
+from external_tools.service import RealExternalTools
 
-Error mapping: `exit_code != 0` → `failed` with `error` from `stderr` (stdout as fallback); `timed_out` → `failed` with "命令超时：…".
+remote = GitRemote(repository_url, credential_provider=credential_provider)
+c = create_services("runs/c", agent_ids, git_runner=DockerGitRunner(remote=remote))
+external = c.external_tools(RealExternalTools())  # D instance into the original external_tools slot
+# Pass `external` to create_workflow(...)'s external_tools argument.
+# B uses the dynamic schema from external.list_tools() (D's search/download + C's git_*).
+```
 
 ## Alignment with the demo
 
-Tool names, call sequencing, and primary/backup fallback align with `demo/services.py:DemoExternalTools`; the difference is the materialized argument schemas (`query` / `source` / `filename` / `backup_url` / `message` / `path` / `target` / `commit_id`). Member B should write agent decisions against this table, not the demo's `platform` / fixed `source` values.
+`search` / `download` call sequencing and primary/backup fallback align with `demo/services.py:DemoExternalTools`; argument schemas are materialized (`query` / `source` / `filename` / `backup_url`). The demo's simulated `git_commit` / `git_push` remain only as historical behavior reference — the official Git tools are provided by C's adapter using the schema in `local_tools/git_contract.py` (argument and result formats follow C's contract). Member B should write agent decisions against the dynamic schema published by the adapter, not the demo's `platform` / fixed `source` values.
 
 ## Key safety
 

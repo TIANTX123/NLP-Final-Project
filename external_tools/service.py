@@ -30,19 +30,17 @@ class ExternalTools(Protocol):
 
 
 # ---------------------------------------------------------------------------
-# D 的真实实现。
+# D 的真实实现：只提供 search / download 两个工具。
 #
 # 资源通道约束：execute 内只使用 workspace 的三个通道（read_artifact /
 # write_file / run_command），不直接 open()/subprocess；联网搜索与下载是
 # D 的本职，由本模块直接发起 HTTP 请求。
 #
-# D→C 沙箱命令契约（C 实现 WorkspaceAccess.run_command 时需支持）：
-#   ("git", "add", "-A") 或 ("git", "add", "--", <沙箱内相对路径>)
-#   ("git", "commit", "-m", <message>)
-#   ("git", "rev-parse", "HEAD")
-#   ("git", "push", <target>, <commit_id>)
-# 约定：命令的工作目录是该 Agent 沙箱根目录，且沙箱根已 git init 并预配
-# user.name / user.email（由 C/A 负责初始化）。
+# Git 全部以 C 为准：装配走 CServices.external_tools(RealExternalTools())，
+# 由 C 的 GitToolsAdapter（local_tools/git_adapter.py）包裹 D——适配器接管
+# git_commit/git_push/git_status 及其授权（prepare_approval/record_reply，
+# A 接入），非 Git 工具原样委托 D。unknown 保留、git_status 核查、批准
+# 绑定均由适配器承担；本模块不实现、不声明任何 git_* 工具。
 #
 # 密钥安全：DEEPSEEK_API_KEY 只从环境变量读取，仅用于 Authorization 头，
 # 绝不打印、写日志或拼进错误消息。
@@ -190,9 +188,7 @@ def _fetch_deepseek(url: str) -> tuple[str, str]:
 
 
 class RealExternalTools:
-    """真实外部工具：DeepSeek Search/Fetch 优先，ddgs、Wikipedia 与直连 GET 兜底，Git 走 run_command。"""
-
-    GIT_TIMEOUTS = {"add": 10.0, "commit": 30.0, "rev_parse": 10.0, "push": 60.0}
+    """真实外部工具：联网搜索与下载；Git 由 C 的 GitToolsAdapter 提供。"""
 
     def __init__(self, search_providers=None, fetcher=None, http_get=None):
         # 注入点仅供自检替换，默认即上面的模块级真实来源。
@@ -209,19 +205,12 @@ class RealExternalTools:
                 "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底",
                 "source", optional=("filename", "backup_url"),
             ),
-            _tool(
-                "git_commit", "校验产物可读后在沙箱内git提交，返回提交编号",
-                "artifact_id", "message", optional=("path",),
-            ),
-            _tool("git_push", "把提交推送到远端目标，需要用户授权", "target", "commit_id", approval=True),
         )
 
     def execute(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
         handlers = {
             "search": self._run_search,
             "download": self._run_download,
-            "git_commit": self._run_git_commit,
-            "git_push": self._run_git_push,
         }
         handler = handlers.get(request.tool_name)
         if handler is None:
@@ -282,54 +271,3 @@ class RealExternalTools:
                 attempts.append({"via": "direct_get", "url": url, "error": str(error)})
         detail = "；".join(f"{row['via']} {row['url']}: {row['error']}" for row in attempts)
         return _failed(request, detail or "缺少下载来源。", attempts=attempts)
-
-    def _run_git_commit(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
-        artifact_id = str(request.arguments.get("artifact_id") or "")
-        message = str(request.arguments.get("message") or "").strip()
-        if not artifact_id:
-            return _failed(request, "缺少产物编号。")
-        if not message:
-            return _failed(request, "提交信息不能为空。")
-        try:
-            # 权限与存在性校验，时序对齐 demo：先读产物，再提交。
-            workspace.read_artifact(artifact_id)
-        except (KeyError, OSError, PermissionError, ValueError) as error:
-            return _failed(request, f"产物不可读：{error}")
-        path = str(request.arguments.get("path") or "").strip()
-        add_argv = ("git", "add", "--", path) if path else ("git", "add", "-A")
-        steps = (
-            (add_argv, self.GIT_TIMEOUTS["add"]),
-            (("git", "commit", "-m", message), self.GIT_TIMEOUTS["commit"]),
-            (("git", "rev-parse", "HEAD"), self.GIT_TIMEOUTS["rev_parse"]),
-        )
-        for argv, timeout_seconds in steps:
-            command_result = workspace.run_command(argv, timeout_seconds)
-            if command_result.timed_out:
-                return _failed(request, f"命令超时：{' '.join(argv)}")
-            if command_result.exit_code != 0:
-                return _failed(
-                    request,
-                    command_result.stderr or command_result.stdout or f"命令失败：{' '.join(argv)}",
-                )
-        # 最后一步是 rev-parse，其 stdout 即提交编号。
-        return _succeeded(request, commit_id=command_result.stdout.strip())
-
-    def _run_git_push(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
-        target = str(request.arguments.get("target") or "").strip()
-        commit_id = str(request.arguments.get("commit_id") or "").strip()
-        if not target or not commit_id:
-            return _failed(request, "缺少推送目标或提交编号。")
-        command_result = workspace.run_command(
-            ("git", "push", target, commit_id), self.GIT_TIMEOUTS["push"],
-        )
-        if command_result.timed_out:
-            return _failed(request, "命令超时：git push")
-        if command_result.exit_code != 0:
-            return _failed(
-                request,
-                command_result.stderr or command_result.stdout or "git push 失败。",
-            )
-        return _succeeded(
-            request, remote=target, commit_id=commit_id, confirmed=True,
-            output=command_result.stdout.strip(),
-        )
