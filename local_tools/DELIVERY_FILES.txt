@@ -29,6 +29,7 @@ tests/test_docker_integration.py
 tests/test_git_integration.py
 tests/test_git_remote.py
 tests/test_git_service.py
+tests/test_history.py
 tests/test_local_tools.py
 tests/test_memory.py
 tests/test_platform_compat.py

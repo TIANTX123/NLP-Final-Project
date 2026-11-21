@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+from heapq import nsmallest
 import os
 from pathlib import PurePosixPath
 import stat
@@ -17,14 +18,15 @@ if TYPE_CHECKING:
     from local_tools.git_service import GitService
 
 
-MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python"}
+MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python",
+               ".html": "text/html"}
 
 
 class AccessDenied(PermissionError):
     """Policy rejection, distinct from uncertain operating-system IO failures."""
 
 
-def path_parts(path: str) -> tuple[str, ...]:
+def relative_parts(path: str) -> tuple[str, ...]:
     if not isinstance(path, str) or not path or len(path) > 1024:
         raise ValueError("需要有效的相对文件路径。")
     if any(char in path for char in '\\:<>"|?*') or any(ord(char) < 32 for char in path):
@@ -37,9 +39,18 @@ def path_parts(path: str) -> tuple[str, ...]:
     if any(part.endswith((".", " ")) or part.split(".", 1)[0].rstrip(" ").casefold() in reserved
            for part in parts):
         raise AccessDenied("路径含 Windows 保留名称或不明确的尾随字符。")
-    if PurePosixPath(path).suffix not in MEDIA_TYPES:
-        raise ValueError("支持 .md、.txt 文档及 .py 脚本。")
     return parts
+
+
+def path_parts(path: str) -> tuple[str, ...]:
+    parts = relative_parts(path)
+    if PurePosixPath(path).suffix not in MEDIA_TYPES:
+        raise ValueError("支持 .md、.txt、.html 文档及 .py 脚本。")
+    return parts
+
+
+def visible_name(name: str) -> bool:
+    return name not in {".git", "__pycache__"} and not name.startswith(".c-write-")
 
 
 class FileWorkspace:
@@ -196,6 +207,38 @@ class FileWorkspace:
         with self._storage.transaction() as db:
             return self._write(db, relative_path, content, "upsert")
 
+    def _list_files(self, prefix: str, after: str, limit: int) -> tuple[list[dict], str | None]:
+        """One directory per page; never load contents or scan all task trees."""
+        if prefix:
+            relative_parts(prefix)
+        if after and len(relative_parts(after)) != 1:
+            raise ValueError("after 必须是上页返回的单个条目名称。")
+        sentinel = prefix + "/listing.txt" if prefix else "listing.txt"
+        if self._windows is not None:
+            entries = self._windows.list_entries(sentinel, after, limit + 1, not prefix)
+        else:
+            with self._parent(sentinel, create=not prefix) as (directory, _):
+                with os.scandir(directory) as scan:
+                    names = nsmallest(limit + 1, (entry.name for entry in scan
+                                                if entry.name > after and visible_name(entry.name)))
+                entries = [(name, os.stat(name, dir_fd=directory, follow_symlinks=False))
+                           for name in names]
+        items = []
+        for name, info in entries[:limit]:
+            path = prefix + "/" + name if prefix else name
+            relative_parts(path)
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise AccessDenied("文件列表不能包含链接或重解析点。")
+            if stat.S_ISDIR(info.st_mode):
+                items.append({"path": path, "kind": "directory"})
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                path_parts(path)
+                items.append({"path": path, "kind": "file", "size_bytes": info.st_size,
+                              "media_type": MEDIA_TYPES[PurePosixPath(path).suffix]})
+            else:
+                raise AccessDenied("文件列表不能包含硬链接或特殊文件。")
+        return items, entries[limit - 1][0] if len(entries) > limit else None
+
     def run_command(self, argv: tuple[str, ...], timeout_seconds: float) -> CommandResult:
         if (not isinstance(argv, tuple) or not 2 <= len(argv) <= 128
                 or any(not isinstance(arg, str) or "\x00" in arg or len(arg) > 4096 for arg in argv)):
@@ -210,7 +253,7 @@ class FileWorkspace:
         if self._runner is None:
             raise SandboxUnavailable("未配置 DockerRunner，无法运行脚本。")
         with self._storage.transaction():
-            files = self._snapshot()
+            files = self._execution_snapshot(argv[1])
         if argv[1] not in files:
             raise FileNotFoundError("脚本不存在。")
         # Generic commands return stdout/stderr only. Host write-back is explicit
@@ -219,10 +262,32 @@ class FileWorkspace:
                                 timeout_seconds=timeout_seconds,
                                 max_file_bytes=self._max_file_bytes).command
 
-    def _snapshot(self) -> dict[str, bytes]:
+    def _execution_snapshot(self, script: str, required=(), files=None, output=None) -> dict[str, bytes]:
+        """Default to the script's task tree, or an explicitly selected file set."""
+        parts = path_parts(script)
+        prefix = "/".join(parts[:2]) if len(parts) >= 3 and parts[0] == "tasks" else ""
+        selected = self._snapshot(prefix) if files is None else {}
+        for path in dict.fromkeys((script, *required, *(files or ()))):
+            if path not in selected:
+                selected[path] = self._read_file(path)
+            self._check_snapshot(selected)
+        if output is not None and output not in selected:
+            try:
+                selected[output] = self._read_file(output)
+            except FileNotFoundError:
+                pass
+        self._check_snapshot(selected)
+        return selected
+
+    @staticmethod
+    def _check_snapshot(files):
+        if len(files) > 128 or sum(map(len, files.values())) > 8 * 1024 * 1024:
+            raise ValueError("工作空间快照超过 128 个文件或 8 MiB。")
+
+    def _snapshot(self, prefix: str = "") -> dict[str, bytes]:
         """Take a bounded, link-free snapshot; never mount the host workspace."""
         if self._windows is not None:
-            return self._windows.snapshot()
+            return self._windows.snapshot(prefix)
         files = {}
         size = entries = 0
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -235,7 +300,7 @@ class FileWorkspace:
                 entries += 1
                 if entries > 512:
                     raise ValueError("工作空间条目过多。")
-                if name in {".git", "__pycache__"} or name.startswith(".c-write-"):
+                if not visible_name(name):
                     continue
                 relative = prefix + name
                 info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -256,6 +321,7 @@ class FileWorkspace:
                     raise AccessDenied("工作空间快照不能包含链接或特殊文件。")
 
         # _parent creates the Agent directory without creating a real sentinel file.
-        with self._parent("snapshot.txt", create=True) as (directory, _):
-            visit(directory)
+        sentinel = prefix + "/snapshot.txt" if prefix else "snapshot.txt"
+        with self._parent(sentinel, create=not prefix) as (directory, _):
+            visit(directory, prefix + "/" if prefix else "")
         return files

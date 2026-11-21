@@ -1,15 +1,16 @@
 # C 模块交付与上传前核对
 
 本交付对应 `TIANTX123/NLP-Final-Project` 的 `dev-c` 分支，基于
-`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。C 核心后端已完成本地验证；本次新增的
-Windows 适配仍待原生系统验收。正式 A/B/D 接入、课程正式测试集和真实 GitHub
+`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。本阶段 HTML、历史列表/复用和快照范围修复
+已完成本地验证，用户已授权检查后上传；上一阶段 Windows 适配仍待原生系统验收。
+正式 A/B/D 接入、课程正式测试集和真实 GitHub
 运行场景仍需团队验收。
 本文件不是“整个项目已经全部完成”的声明。
 
 ## 需要提交哪些文件
 
-精确清单是 [DELIVERY_FILES.txt](DELIVERY_FILES.txt)，相对原始基线共 **35 个文件**：
-1 个既有文件修改（`local_tools/__init__.py`），34 个新增文件。清单仅包含 C 的
+精确清单是 [DELIVERY_FILES.txt](DELIVERY_FILES.txt)，相对原始基线共 **36 个文件**：
+1 个既有文件修改（`local_tools/__init__.py`），35 个新增文件。清单仅包含 C 的
 改动，不重复列出仓库中原有且未修改的接口文件。所有路径都相对项目根目录。
 
 | 文件组 | 位置与文件 | 用途 |
@@ -21,7 +22,7 @@ Windows 适配仍待原生系统验收。正式 A/B/D 接入、课程正式测�
 | Git 执行（8） | `local_tools/git_service.py`、`git_runner.py`、`git_remote.py`、`git_publication.py`、`_git_bootstrap.py`、`_git_network.py`、`_git_askpass.py`、`Dockerfile.git` | 离线提交、受限 HTTPS 推送、凭据隔离和结果核查 |
 | 使用与交接（6） | `local_tools/README.md`、`INTEGRATION.md`、`GIT_DESIGN.md`、`DELIVERY.md`、`DELIVERY_FILES.txt`、`TASKS_AND_COMPATIBILITY.md` | 使用说明、A/B/D 接入、Git 边界、任务与兼容性核对、交付清单 |
 | Windows 宿主适配（2） | `local_tools/_windows_files.py`、`_windows_job.py` | Windows 文件与锁、重解析点防护、CLI 进程树清理；原生验收待完成 |
-| 测试（10） | `tests/test_local_tools.py`、`test_sandbox.py`、`test_docker_integration.py`、`test_memory.py`、`test_c_integration.py`、`test_git_service.py`、`test_git_integration.py`、`test_git_remote.py`、`test_platform_compat.py`、`git_https_fixture.py` | 文件/代码/记忆、联调、Git 隔离、真实 HTTPS、平台兼容与故障验证 |
+| 测试（11） | `tests/test_local_tools.py`、`test_sandbox.py`、`test_docker_integration.py`、`test_memory.py`、`test_c_integration.py`、`test_git_service.py`、`test_git_integration.py`、`test_git_remote.py`、`test_platform_compat.py`、`test_history.py`、`git_https_fixture.py` | 文件/代码/记忆、历史复用与 HTML、联调、Git 隔离、真实 HTTPS、平台兼容与故障验证 |
 
 下划线开头的容器驱动与凭据读取文件也必须提交，不能当作临时文件删去。
 `tests/git_https_fixture.py` 是真实 HTTPS 测试所需的辅助文件，也必须一起提交。
@@ -86,6 +87,18 @@ Windows 原生目录句柄、junction、防替换以及 Docker/Job Object 路径
 验收；运行 `test_platform_compat.py` 的步骤见 README。这里记录提交前的测试结果，
 原生验收限制在上传后仍然适用。
 
+2026-11-21 第 2 阶段完整回归：**160 项收集，155 项通过，5 项 Windows 原生用例跳过，
+无失败，耗时 64.781 秒**。包含新增 13 项历史/HTML/快照测试、2 项真实 Docker 测试、
+1 项真实 Git HTML 对象测试；原有测试全部保留，Windows 原生用例补入目录列表及任务范围
+检查，但未在目标系统执行。原 Demo 后端检查通过，36 项清单和 Python 3.10 语法检查通过，
+公共接口签名检查包含在完整回归中。当前环境未安装 jsonschema，未重新执行第三方 schema
+验证器；运行参数的类型、范围及拒绝行为由本轮测试覆盖。
+
+本阶段相对 `f53921a` 共 **16 个变更文件**：6 个 C 实现文件、4 个测试文件（其中
+`tests/test_history.py` 为新增）、6 个 C 文档/清单文件。没有改共享 Protocol、A/B/D 或 UI。
+新增工具以现有 ToolSpec/ToolRequest/ToolResult 发布；数据表字段与 schema 版本仍为 4，
+仅增加产物归属/名称查询索引，既有 SQLite 运行目录无需手工迁移。
+
 ## 已做的上传前检查
 
 - 待提交内容仅在 `local_tools/` 和 `tests/`，公共协议和其他成员文件无差异。
@@ -101,13 +114,14 @@ Windows 原生目录句柄、junction、防替换以及 Docker/Job Object 路径
 2026-11-15 的只读远端查询确认：远端 `dev-c` 与本地 HEAD 均为
 `72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。GitHub 连接器当时不能读取该仓库，
 本地 `git ls-remote` 查询成功。随后用户授权上传，31 个文件已以 `08e8eca` 推送 dev-c。
-2026-11-21 的 Windows 阶段先在本地完成修改与测试，随后用户明确授权检查后上传。
-本文件记录提交前的验证，实际发布状态以 Git 提交与远端分支为准。
-当前 35 项清单表示 C 的累计交付范围，不表示本阶段要重新新增 35 个文件。
+2026-11-21 Windows 阶段已获用户批准，以 `f53921a` 推送 dev-c，上传后核对远端一致。
+第 2 阶段先按用户要求完成本地修复；用户随后已明确授权检查后上传。
+本文件记录提交前的检查结果，实际发布状态以 Git 提交与远端分支为准。
+当前 36 项清单表示 C 的累计交付范围，不表示本阶段要重新新增 36 个文件。
 
 ## 确认后怎样提交和上传
 
-下面是之后获得确认才执行的步骤，本轮仅准备说明与清单。
+下面是获得用户确认后的提交与上传步骤；后续阶段仍须另行获得授权。
 这里上传的是 C 模块源码，与应用运行时的 Git 产物发布是不同流程。
 
 先在正确的本地项目目录检查分支、远端和工作区：

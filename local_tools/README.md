@@ -90,7 +90,8 @@ Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://lear
 
 ## 已实现工具
 
-所有工具参数使用字符串，未标注可选的字段均必填，不接受额外字段。
+除 `limit` 为整数、`files` 为字符串数组外，工具参数使用字符串。
+未标注可选的字段均必填，不接受额外字段。
 完整 schema 由 `list_tools()` 返回；脚本工具只在配置执行后端时公布。
 工具仅操作已授权文件/断网容器，`requires_approval=False`；联网或推送不在这些工具中。
 
@@ -98,15 +99,17 @@ Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://lear
 | --- | --- | --- |
 | `create_file` | `path`, `text` | 新产物，文件存在时报错 |
 | `read_file` | `path` | `data.text` |
+| `list_files` | `prefix`；可选 `after`, `limit` | `data.entries` 和 `data.next_after`；逐层、分页查看本 Agent 目录 |
 | `update_file` | `path`, `text` | 新版本产物，文件不存在时报错 |
 | `delete_file` | `path` | 删除工作文件，保留产物快照 |
 | `read_artifact` | `artifact_id` | `data.text`，只允许当前 Agent 拥有的产物 |
+| `reuse_artifact` | `artifact_id`, `path` | 本任务的新产物副本；`data.source_artifact_id` 保留来源编号 |
 | `share_artifact` | `artifact_id`, `receiver` | 接收方拥有的新产物和独立文件副本 |
 | `inspect_input` | `path` | 行数、空行数、字节数、空白和大写检测 |
-| `test_script` | `script`, `path`；可选 `test_file` | 实际退出码、日志、测试运行/通过/失败/错误/跳过数量 |
-| `run_script` | `script`, `path`；可选 `mode`, `output` | 实际退出码、日志和指定输出的产物引用 |
+| `test_script` | `script`, `path`；可选 `test_file`, `files` | 实际退出码、日志、测试运行/通过/失败/错误/跳过数量 |
+| `run_script` | `script`, `path`；可选 `mode`, `output`, `files` | 实际退出码、日志和指定输出的产物引用 |
 
-`path` 使用相对 POSIX 路径，例如 `notes/report.md`。支持 `.md`、`.txt`、`.py`，
+`path` 使用相对 POSIX 路径，例如 `notes/report.md`。支持 `.md`、`.txt`、`.html`、`.py`，
 内容为 UTF-8；单文件大小默认最多 2 MiB，可由可信组装代码配置。
 路径中的绝对路径、空段、`.`、`..`、反斜杠、控制字符及冒号被拒绝。
 符号链接、硬链接、目录文件和其他特殊文件不能通过文件工具读写。
@@ -141,6 +144,50 @@ result = local.execute(request)
 或避免并发修改同一路径。接口 `workspace_for(agent_id)` 没有任务参数，C 不隐式
 切换“当前任务”。容器执行使用输入快照，不持有 SQLite 写锁，其他 Agent 可继续工作。
 导入脚本输出前会再次核对该路径内容；若与运行开始时不同，则拒绝覆盖较新的工作。
+
+## 连续任务：发现、读取与复用历史文件
+
+同一场景需要 A 继续使用相同运行根目录及稳定 Agent ID；不同授权域使用独立服务目录。
+`list_files` 只列出调用者自己的一个目录，不递归读入文件正文，也不受执行快照的 128 文件
+限制。`prefix=""` 表示根目录；其他值如 `tasks`、`tasks/task-1`，不带尾随 `/`。
+`limit` 默认 50、最大 100。每页按名称排序；将返回的 `next_after` 原样作为下一页 `after`，
+直到其为 `null`。每页使用新的 action_id；重复 action_id 返回当时的结果。
+
+目录条目为 `{"path": "tasks/task-1", "kind": "directory"}`。文件条目包含 `path`、
+`kind="file"`、`size_bytes`、`media_type`、`latest_artifact_id`、`source_task_id`。
+后两个字段指向最近保存的不可变快照；D 经 `write_file` 保存的快照可能没有源任务编号。
+列表不显示已删除的工作文件，但已知 artifact_id 仍可经 `read_artifact` 读取。
+并发修改时分页不是冻结的全目录视图；读取工作文件用 `read_file`，核查不可变版本用
+`read_artifact`。存储操作为 unknown 时，不应仅凭列表认定磁盘与快照内容完全一致。
+
+Task2 可先用 `list_files` 找到 Task1 路径，再按需读取；需要把历史成果作为 Task2 的正式
+交付时，调用 `reuse_artifact(artifact_id, path="tasks/task-2/report.html")`。它只接受
+本 Agent 拥有的快照，保留扩展名和原始字节，新路径不能已存在；返回新 ArtifactRef，
+记录源编号并绑定本次 request.task_id。Task2 的 Finish/TaskRun 使用这个新引用，终态仍须
+由 A finalize；不能直接拿 Task1 引用绕过本任务的成功工具记录。
+跨 Agent 先由所有者 `share_artifact`，接收者再按交接返回的新引用读取或复用。
+
+HTML 按 UTF-8 保存、共享、复用、脚本输出、Git 候选与交付证据处理，MIME 为 `text/html`。
+C 不在宿主执行 HTML。A 的界面需要提供下载或隔离预览；当前改动不接入 UI，也不证明
+幻灯片内容和翻页效果已达到任务验收标准。独立 `.css/.js` 文件尚未开放，可用单文件 HTML
+内嵌样式和脚本。共享协议中的旧格式说明未改签名，新增格式按最新需求及 ToolSpec 接入。
+
+## 执行快照范围
+
+`script` 位于 `tasks/<key>/...` 时，默认仅打包该任务目录，保留完整相对路径，并加入明确
+指定的 `path`、`test_file` 和已存在的 `output`。其他任务和未指定的 handoffs 文件不会自动
+进入容器。旧式根目录脚本仍沿用整个 Agent 工作空间的快照行为。
+
+`run_script` / `test_script` 可传 `files: ["handoffs/xxx/helper.py", ...]` 精确选择依赖；
+一旦提供此字段，自动目录打包被替换，仅加入该数组及上述必需文件。`files: []` 表示只带
+必需文件。数组最多 128 个不重复路径；最终合并后仍受 128 个文件、8 MiB、单文件大小、
+UTF-8 和链接拒绝限制，不会因显式选择而放宽限制。依赖未列入时不能在容器内访问。
+`clean` / 自定义测试支持导入脚本同目录的 Python 模块；工作目录仍是 `/workspace`，
+读数据使用完整相对路径。通用 `run_command` 采用同样的脚本任务目录范围，协议没有
+`files` 参数；它的跨任务依赖应先显式复制到脚本任务目录，或改用上述脚本工具。
+
+本阶段保证已保存代码/文档的跨任务读取与复用；应用持续运行、URL 和预约/取消等业务数据
+持久化仍属于下一阶段，不能由文件历史能力推断已经实现。
 
 ## 脚本入口与真实测试
 

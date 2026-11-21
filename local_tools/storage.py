@@ -33,6 +33,7 @@ class Storage:
                 result_json TEXT,
                 PRIMARY KEY (task_id, action_id)
             )""")
+            db.execute("CREATE INDEX IF NOT EXISTS artifacts_owner_name ON artifacts(owner_agent_id, name)")
             db.execute("""CREATE TABLE IF NOT EXISTS publications (
                 task_id TEXT PRIMARY KEY,
                 manifest_json TEXT NOT NULL

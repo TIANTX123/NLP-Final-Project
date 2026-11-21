@@ -173,6 +173,14 @@ class NativeWindowsFilesTests(unittest.TestCase):
         self.assertEqual(result.status, "succeeded", result)
         self.assertEqual(self.ws.read_artifact(ref.artifact_id), "初版".encode())
         self.assertEqual(self.ws._snapshot()["notes/报告.txt"], "新版".encode())
+        self.ws.write_file("tasks/t1/old.txt", b"history")
+        self.ws.write_file("tasks/t2/main.py", b"print('task2')")
+        self.ws.write_file("tasks/t2/slides.html", "<h1>报告</h1>".encode())
+        self.assertEqual(set(self.ws._execution_snapshot("tasks/t2/main.py")),
+                         {"tasks/t2/main.py", "tasks/t2/slides.html"})
+        listed = self.call("list_files", {"prefix": "tasks/t2", "limit": 1})
+        self.assertEqual(listed.status, "succeeded", listed)
+        self.assertEqual(listed.data["next_after"], "main.py")
         new = create_services(self.root, ("writer", "reader"))
         self.assertEqual(new.local_tools.workspace_for("writer")._read_file("notes/报告.txt"), "新版".encode())
         self.assertEqual(self.call("delete_file", {"path": "notes/报告.txt"}).status, "succeeded")
@@ -203,6 +211,7 @@ class NativeWindowsFilesTests(unittest.TestCase):
                 self.assertEqual(self.call(tool, args).status, "denied")
             with self.assertRaises(AccessDenied):
                 self.ws._snapshot()
+            self.assertEqual(self.call("list_files", {"prefix": "junction"}).status, "denied")
             self.assertFalse((outside / "new.txt").exists())
         finally:
             os.rmdir(link)

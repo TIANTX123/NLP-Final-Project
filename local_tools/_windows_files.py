@@ -7,6 +7,7 @@ The configured storage root and its ancestors belong to trusted application code
 
 from contextlib import contextmanager, ExitStack
 from functools import lru_cache
+from heapq import nsmallest
 import ctypes
 import errno
 import os
@@ -172,7 +173,15 @@ class WindowsFiles:
                 pass
             os.unlink(destination)
 
-    def snapshot(self):
+    def list_entries(self, sentinel, after, count, create):
+        from local_tools.sandbox import visible_name
+        with self.parent(sentinel, create=create) as (directory, _):
+            with os.scandir(directory) as scan:
+                names = nsmallest(count, (entry.name for entry in scan
+                                         if entry.name > after and visible_name(entry.name)))
+            return [(name, os.lstat(os.path.join(directory, name))) for name in names]
+
+    def snapshot(self, prefix=""):
         from local_tools.sandbox import AccessDenied, path_parts
         files, size, entries = {}, 0, 0
 
@@ -204,8 +213,9 @@ class WindowsFiles:
                         raise ValueError("工作空间快照超过 128 个文件或 8 MiB。")
                     files[relative] = content
 
-        with self.parent("snapshot.txt", create=True) as (directory, _):
-            visit(directory)
+        sentinel = prefix + "/snapshot.txt" if prefix else "snapshot.txt"
+        with self.parent(sentinel, create=not prefix) as (directory, _):
+            visit(directory, prefix + "/" if prefix else "")
         return files
 
 

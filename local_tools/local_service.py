@@ -16,11 +16,15 @@ from local_tools.git_service import GitService
 
 
 TOOLS = {
-    "create_file": ("创建 UTF-8 文档或 Python 脚本；已有文件不会被覆盖。", ("path", "text")),
+    "create_file": ("创建 UTF-8 .md/.txt/.html 文档或 .py 脚本；已有文件不会被覆盖。", ("path", "text")),
     "read_file": ("读取当前 Agent 的工作文件。", ("path",)),
+    "list_files": ("分页列出当前 Agent 的一个目录及最新保存的产物引用。prefix 为空字符串表示根目录；按返回的目录逐层查看历史任务。",
+                   ("prefix",)),
     "update_file": ("修改已有文件并生成新的产物快照。", ("path", "text")),
     "delete_file": ("删除工作文件，保留已生成的产物快照。", ("path",)),
     "read_artifact": ("读取当前 Agent 拥有的不可变产物快照。", ("artifact_id",)),
+    "reuse_artifact": ("将自己拥有的历史产物复制为本任务的新产物；path 为新路径，不覆盖已有文件，不能改变扩展名。",
+                      ("artifact_id", "path")),
     "share_artifact": ("将拥有的产物副本交给已配置的接收 Agent，不覆盖同名文件。",
                        ("artifact_id", "receiver")),
     "inspect_input": ("统计 UTF-8 文本的行数、空行、空白和大小写情况。", ("path",)),
@@ -29,7 +33,41 @@ TOOLS = {
     "run_script": ("在断网容器运行脚本并交付指定输出。默认调用 clean(text)；mode=cli 按脚本、输入路径、输出路径运行。",
                    ("script", "path")),
 }
-OPTIONAL_FIELDS = {"test_script": ("test_file",), "run_script": ("mode", "output")}
+SCRIPT_TOOLS = {"test_script", "run_script"}
+OPTIONAL_FIELDS = {"test_script": ("test_file", "files"), "run_script": ("mode", "output", "files"),
+                   "list_files": ("after", "limit")}
+
+
+def _field_schema(field):
+    if field == "files":
+        return {"type": "array", "items": {"type": "string"}, "maxItems": 128,
+                "uniqueItems": True,
+                "description": "可选的完整依赖文件清单；指定后仅打包清单及 script/path/test_file/已有 output。省略时打包脚本所在 tasks/<key>，旧式路径则打包整个工作空间。"}
+    if field == "limit":
+        return {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
+    if field == "mode":
+        return {"type": "string", "enum": ["clean", "cli"]}
+    return {"type": "string"}
+
+
+def _validate_arguments(name, arguments):
+    fields = TOOLS[name][1]
+    if (not isinstance(arguments, dict)
+            or not set(fields) <= set(arguments) <= set(fields) | set(OPTIONAL_FIELDS.get(name, ()))):
+        raise ValueError("工具参数必须符合 ToolSpec 的必填/可选字段。")
+    for field, value in arguments.items():
+        if field == "files":
+            if (not isinstance(value, list) or len(value) > 128
+                    or any(not isinstance(path, str) for path in value)
+                    or len(set(value)) != len(value)):
+                raise ValueError("files 必须为不超过 128 项的不重复路径数组。")
+            for path in value:
+                path_parts(path)
+        elif field == "limit":
+            if type(value) is not int or not 1 <= value <= 100:
+                raise ValueError("limit 必须为 1–100 的整数。")
+        elif not isinstance(value, str):
+            raise ValueError("该工具字段必须为字符串。")
 
 
 def _identifier(value: str) -> None:
@@ -83,13 +121,12 @@ class FileLocalTools:
         # New dictionaries on every call prevent callers from changing validation.
         return tuple(ToolSpec(name, description, {
             "type": "object",
-            "properties": {field: ({"type": "string", "enum": ["clean", "cli"]}
-                                   if field == "mode" else {"type": "string"})
+            "properties": {field: _field_schema(field)
                            for field in (*fields, *OPTIONAL_FIELDS.get(name, ()))},
             "required": list(fields),
             "additionalProperties": False,
         }, False) for name, (description, fields) in TOOLS.items()
-            if self._runner is not None or name not in OPTIONAL_FIELDS)
+            if self._runner is not None or name not in SCRIPT_TOOLS)
 
     def workspace_for(self, agent_id: str) -> FileWorkspace:
         _identifier(agent_id)
@@ -108,14 +145,10 @@ class FileLocalTools:
             self.workspace_for(request.agent_id)
             if request.tool_name not in TOOLS:
                 raise ValueError("未知或尚未实现的本地工具。")
-            fields = TOOLS[request.tool_name][1]
-            if (not isinstance(request.arguments, dict)
-                    or not set(fields) <= set(request.arguments) <= set(fields) | set(OPTIONAL_FIELDS.get(request.tool_name, ()))
-                    or any(not isinstance(value, str) for value in request.arguments.values())):
-                raise ValueError("工具参数必须符合 ToolSpec 的必填/可选字符串字段。")
+            _validate_arguments(request.tool_name, request.arguments)
             # Copy arguments, since frozen dataclasses still contain mutable dictionaries.
             request = ToolRequest(request.task_id, request.subtask_id, request.action_id,
-                                  request.agent_id, request.tool_name, dict(request.arguments))
+                                  request.agent_id, request.tool_name, json.loads(_json(request.arguments)))
             encoded = _json(asdict(request))
         except PermissionError as error:
             return self._failure(request, "denied", str(error))
@@ -136,7 +169,7 @@ class FileLocalTools:
                     return _result(old["result_json"])
                 db.execute("INSERT INTO operations VALUES (?, ?, ?, NULL)",
                            (request.task_id, request.action_id, encoded))
-            if request.tool_name in OPTIONAL_FIELDS:
+            if request.tool_name in SCRIPT_TOOLS:
                 # Container runtime is deliberately outside the SQLite write lock:
                 # unrelated Agents can keep working while this script executes.
                 try:
@@ -192,6 +225,24 @@ class FileLocalTools:
             workspace._delete(args["path"])
         elif name == "read_artifact":
             data = {"text": workspace._read_artifact(db, args["artifact_id"]).decode("utf-8")}
+        elif name == "list_files":
+            entries, after = workspace._list_files(args["prefix"], args.get("after", ""), args.get("limit", 50))
+            for entry in entries:
+                if entry["kind"] == "file":
+                    row = db.execute("SELECT artifact_id, source_task_id FROM artifacts "
+                                     "WHERE owner_agent_id=? AND name=? ORDER BY rowid DESC LIMIT 1",
+                                     (workspace.agent_id, entry["path"])).fetchone()
+                    entry["latest_artifact_id"] = row["artifact_id"] if row else None
+                    entry["source_task_id"] = row["source_task_id"] if row else None
+            data = {"entries": entries, "next_after": after}
+        elif name == "reuse_artifact":
+            content = workspace._read_artifact(db, args["artifact_id"])
+            original, _, _ = self._storage.artifact(db, args["artifact_id"])
+            path_parts(args["path"])
+            if Path(original.name).suffix != Path(args["path"]).suffix:
+                raise ValueError("复用产物必须保留原文件扩展名。")
+            artifacts = (workspace._write(db, args["path"], content, "create", request.task_id),)
+            data = {"source_artifact_id": original.artifact_id}
         elif name == "share_artifact":
             receiver = self.workspace_for(args["receiver"])
             if receiver.agent_id == workspace.agent_id:
@@ -230,7 +281,8 @@ class FileLocalTools:
                 raise ValueError("输出不能覆盖本次运行的脚本或输入。")
             config["output"] = output
         with self._storage.transaction():
-            files = workspace._snapshot()
+            files = workspace._execution_snapshot(script, (input_path, *((test_file,) if test_file else ())),
+                                                  args.get("files"), None if testing else output)
         for path in (script, input_path, *((test_file,) if test_file else ())):
             if path not in files:
                 raise FileNotFoundError(f"执行所需文件不存在：{path}")

@@ -99,6 +99,15 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertNotIn(b"\nparent ", self.inspect(row, "cat-file", "commit", second["commit_id"]))
         self.assertEqual(self.inspect(row, "show", first["commit_id"] + ":cleaned.txt"), b"alpha\nbeta\n")
 
+    def test_html_is_preserved_in_real_git_candidate(self):
+        content = '<!doctype html><meta charset="utf-8"><h1>幻灯片</h1>'.encode()
+        ref = self.ws.write_file("tasks/t1/slides.html", content)
+        self.assertEqual(ref.media_type, "text/html")
+        result = self.commit(paths=("slides.html",))
+        row, = self.rows()
+        self.assertEqual(self.inspect(row, "ls-tree", "-r", "--name-only", result["commit_id"]), b"slides.html\n")
+        self.assertEqual(self.inspect(row, "show", result["commit_id"] + ":slides.html"), content)
+
     def test_other_agents_and_tasks_use_separate_persistent_repositories(self):
         first = self.commit()
         other = self.local.workspace_for("researcher")
