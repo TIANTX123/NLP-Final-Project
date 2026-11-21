@@ -41,6 +41,7 @@ COMMON_RULES = """
 12. 继续前序任务时先读取可见历史产物，修改前复制到当前tasks/<task_id>/下。最终交付只引用本任务产生的成果；若需要交付历史内容，先创建本任务副本。
 13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，工具不支持启动持续运行的网页服务。
 14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
+15. delegate.depends_on仅填写当前任务中parent_subtask_id等于active_subtask.subtask_id的已有子任务subtask_id。不要填写Agent编号、当前根任务编号、以前任务编号或尚未创建的子任务编号。没有依赖时用[]。若前一子任务失败，需要重新委派修复，不要声称依赖已成功。
 """.strip()
 
 
@@ -124,6 +125,8 @@ def serialize_context(context: AgentContext) -> dict[str, Any]:
         "subtasks": [
             {
                 "subtask_id": item.subtask_id,
+                "task_id": item.task_id,
+                "depends_on": list(item.depends_on),
                 "parent_subtask_id": item.parent_subtask_id,
                 "delegator_id": item.delegator_id,
                 "assignee_id": item.assignee_id,

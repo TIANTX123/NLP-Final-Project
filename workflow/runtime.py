@@ -22,6 +22,10 @@ FINISHED_STEPS = {"completed", "partial", "failed", "declined", "cancelled"}
 FINISHED_TASKS = {"completed", "partial", "failed", "cancelled"}
 
 
+class InvalidDelegation(ValueError):
+    """可纠正的模型委派错误，不应在第一次出现时终止整项任务。"""
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -55,6 +59,7 @@ class RunState:
     human_wait_seconds: float = 0.0
     error: str | None = None
     decisions: int = 0
+    delegation_errors: dict[str, int] = field(default_factory=dict)
 
 
 class RuntimeWorkflow(Workflow):
@@ -315,19 +320,19 @@ class RuntimeWorkflow(Workflow):
 
     def _delegate(self, run: RunState, step: Subtask, decision: Delegate) -> None:
         if decision.assignee_id not in self._agent_ids(run.group_id):
-            raise ValueError("接手Agent不属于任务会话。")
+            raise InvalidDelegation("接手Agent不属于任务会话。")
         # 依赖只指向已存在的同级子任务。修改时保留同一编号与依赖，避免引入环。
         siblings = {
             row.subtask_id: row for row in run.steps.values()
             if row.parent_subtask_id == step.subtask_id
         }
         if not set(decision.depends_on) <= siblings.keys():
-            raise ValueError("依赖必须指向同一父任务下的已有子任务。")
+            raise InvalidDelegation(f"依赖必须指向同一父任务下的已有子任务。可用subtask_id：{list(siblings)}；无依赖请使用[]。")
         if decision.revises_subtask_id is not None:
             prior = siblings.get(decision.revises_subtask_id)
             if (prior is None or prior.status != "changes_requested"
                     or decision.depends_on != prior.depends_on):
-                raise ValueError("只能修改正在协商且依赖相同的子任务。")
+                raise InvalidDelegation("只能修改正在协商且依赖相同的子任务。")
             child = replace(prior, goal=decision.goal, assignee_id=decision.assignee_id,
                             status="proposed", negotiation_note=None)
         else:
@@ -464,6 +469,14 @@ class RuntimeWorkflow(Workflow):
                 run.decisions += 1
                 decision = self.agents.decide(self._context(step.assignee_id, run.group_id, step))
                 self._handle(run, step, decision)
+            except InvalidDelegation as error:
+                failures = run.delegation_errors.get(step.subtask_id, 0) + 1
+                run.delegation_errors[step.subtask_id] = failures
+                self.send_message(run.group_id, step.assignee_id,
+                    f"调度校验反馈：{error}。本次动作未执行，请修正后重新决策。", task_id)
+                if failures >= 3:
+                    self._wait(run, step, run.group_id,
+                        f"连续委派未通过校验：{error}。请补充安排后继续。")
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 run.steps[step.subtask_id] = replace(step, status="failed", summary=str(error))
                 if step.subtask_id == run.root_id:

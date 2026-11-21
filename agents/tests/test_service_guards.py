@@ -173,7 +173,8 @@ class ToolGuardTests(unittest.TestCase):
             goal="g",
             agent_id="coordinator",
             active_subtask=root,
-            subtasks=(root, child),
+            subtasks=(root, child, Subtask("dep1", "t1", "root", "coordinator", "researcher",
+                       "前置工作", (), "completed")),
         )
         validate_decision(
             context,

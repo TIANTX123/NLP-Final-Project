@@ -99,7 +99,8 @@ def build_runtime(pack: ScenarioPack, root=None):
     """
     root = Path(root) if root is not None else PROJECT / "runs" / ("team-" + uuid4().hex)
     client = DeepSeekClient.from_env()
-    client.timeout_seconds = 30
+    # 代码/HTML生成比短聊天耗时长；socket超时仍由B有限重试。
+    client.timeout_seconds = 120
     agents = DeepSeekAgentService(llm=client, pack=pack, max_retries=1, strict=True)
     enabled, execution = docker_status()
     services = create_services(root, tuple(item.agent_id for item in agents.list_agents()),

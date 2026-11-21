@@ -122,6 +122,9 @@ class DeepSeekClient:
             raise LLMError(f"DeepSeek HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise LLMError(f"DeepSeek 网络错误: {exc}") from exc
+        except (TimeoutError, ConnectionError) as exc:
+            # socket读取超时不一定包装为URLError，统一交给B的有限重试。
+            raise LLMError("DeepSeek请求超时或连接中断，请重试。") from exc
         except json.JSONDecodeError as exc:
             raise LLMError(f"DeepSeek 响应不是合法 JSON: {exc}") from exc
 

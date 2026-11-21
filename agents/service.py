@@ -205,6 +205,13 @@ def validate_decision(context: AgentContext, decision: AgentDecision) -> None:
         allowed = _collaborator_ids(context)
         if decision.assignee_id not in allowed:
             raise DecisionValidationError(f"不能委派给未知 Agent: {decision.assignee_id}")
+        siblings = {row.subtask_id for row in context.subtasks
+                    if row.task_id == step.task_id and row.parent_subtask_id == step.subtask_id}
+        if len(set(decision.depends_on)) != len(decision.depends_on) or not set(decision.depends_on) <= siblings:
+            raise DecisionValidationError(
+                f"depends_on只能填写当前任务中由本步骤委派的已有子任务subtask_id，"
+                f"不能使用Agent编号、根任务编号或前序任务编号。可用编号：{sorted(siblings)}；"
+                "没有依赖时使用[]。")
         if decision.revises_subtask_id is not None:
             if step is None:
                 raise DecisionValidationError("无 active_subtask 时不能使用 revises_subtask_id")
