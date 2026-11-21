@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import (
-    ArtifactRef, Conversation, HumanReply, HumanRequest, Participant,
+    AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Participant,
     TaskRun, TaskUpdate, ToolRecord, ToolRequest, ToolResult,
 )
 from evaluation.service import (
@@ -24,9 +24,13 @@ class FakeWorkflow:
     """最小假工作流：每条用例一轮 run_until_blocked，可选先挂起一次审批。"""
 
     def __init__(self, pending_first=False, tool_records=(), artifacts=(),
-                 final_status="completed", with_output=True, error=None):
+                 final_status="completed", with_output=True, error=None,
+                 agents=None, start_error=None):
         self.replies = []
         self.questions = []
+        self.conversations = []   # (conversation_id, participant_ids)
+        self.starts = []          # (conversation_id, coordinator_id)
+        self._agents_by_conv = {}
         self._counter = 0
         self._runs = {}
         self._pending_first = pending_first
@@ -35,15 +39,25 @@ class FakeWorkflow:
         self._final_status = final_status
         self._with_output = with_output
         self._error = error
+        self.agents = agents      # 模拟 B 的名单服务；None 表示不可用，走兜底名单
+        self._start_error = start_error
 
     def open_conversation(self, creator_id, kind, participants):
         self._counter += 1
         assert kind == "group" and creator_id == USER_ID
-        assert tuple(p.participant_id for p in participants) == (USER_ID, *AGENT_IDS)
-        return Conversation(f"conv-{self._counter}", kind, participants)
+        conversation_id = f"conv-{self._counter}"
+        ids = tuple(p.participant_id for p in participants)
+        self.conversations.append((conversation_id, ids))
+        self._agents_by_conv[conversation_id] = tuple(
+            p.participant_id for p in participants if p.kind == "agent"
+        )
+        return Conversation(conversation_id, kind, participants)
 
     def start_task(self, conversation_id, user_id, goal, coordinator_id):
-        assert coordinator_id == COORDINATOR_ID
+        assert coordinator_id in self._agents_by_conv[conversation_id]
+        self.starts.append((conversation_id, coordinator_id))
+        if self._start_error is not None:
+            raise self._start_error
         self._counter += 1
         task_id = f"task-{self._counter}"
         self._runs[task_id] = {
@@ -138,6 +152,73 @@ def test_run_suite_answers_and_completes():
     assert summary.goal_completion_rate == 1.0
 
 
+class FakeAgentService:
+    """模拟 B 的名单服务：list_agents 返回 AgentSpec 目录。"""
+
+    def __init__(self, specs):
+        self._specs = tuple(specs)
+
+    def list_agents(self):
+        return self._specs
+
+
+def make_case(case_id):
+    return EvaluationCase(case_id, "目标", (
+        Criterion("a", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+    ))
+
+
+def test_rosters_explicit_groups():
+    # 名单不同的相邻用例各开新群；同群续作复用同一 conversation，协调者取名单首位。
+    workflow = FakeWorkflow(artifacts=make_artifacts())
+    cases = (make_case("s1t1"), make_case("s1t2"), make_case("s2t1"))
+    rosters = {
+        "s1t1": ("lead", "dev", "qa", "release"),
+        "s1t2": ("lead", "dev", "qa", "release"),
+        "s2t1": ("chief_editor", "reporter", "fact_checker", "editor"),
+    }
+    summary = RealEvaluator().run_suite(cases, workflow, read_from({}), approve, rosters=rosters)
+    assert len(workflow.conversations) == 2
+    assert workflow.conversations[0][1] == (USER_ID, "lead", "dev", "qa", "release")
+    assert workflow.conversations[1][1] == (USER_ID, "chief_editor", "reporter", "fact_checker", "editor")
+    assert [conv_id for conv_id, _ in workflow.starts] == [
+        workflow.conversations[0][0], workflow.conversations[0][0], workflow.conversations[1][0],
+    ]
+    assert [coord for _, coord in workflow.starts] == ["lead", "lead", "chief_editor"]
+    assert summary.goal_completion_rate == 1.0
+
+
+def test_roster_fallback_chain():
+    # 显式参数缺项 → workflow.agents.list_agents(...)；两者都不可用 → 旧三角色兜底。
+    case = make_case("c1")
+    agent_workflow = FakeWorkflow(artifacts=make_artifacts(), agents=FakeAgentService((
+        AgentSpec("alpha", "A", ()), AgentSpec("beta", "B", ()),
+    )))
+    RealEvaluator().run_suite((case,), agent_workflow, read_from({}), approve)
+    assert agent_workflow.conversations[0][1] == (USER_ID, "alpha", "beta")
+    assert agent_workflow.starts[0][1] == "alpha"
+
+    plain_workflow = FakeWorkflow(artifacts=make_artifacts())
+    RealEvaluator().run_suite((case,), plain_workflow, read_from({}), approve)
+    assert plain_workflow.conversations[0][1] == (USER_ID, *AGENT_IDS)
+    assert plain_workflow.starts[0][1] == COORDINATOR_ID
+
+
+def test_start_failure_preserves_denominator():
+    # 任务启动失败：子任务总数按测试标准保留，全部计为未完成（不丢分母）。
+    workflow = FakeWorkflow(start_error=ValueError("任务启动失败"))
+    case = EvaluationCase("c1", "目标", (
+        Criterion("a", "产物存在", "s1", "artifact_exists", {"name": "r.md"}),
+        Criterion("b", "总体", "goal", "artifact_exists", {"name": "r.md"}),
+    ))
+    summary = RealEvaluator().run_suite((case,), workflow, read_from({}), approve)
+    result = summary.cases[0]
+    assert result.task_id == "" and not result.goal_passed
+    assert result.subtasks_passed == 0 and result.subtasks_total == 1
+    assert "任务启动失败" in result.failure_reason
+    assert summary.goal_completion_rate == 0.0 and summary.subtask_completion_rate == 0.0
+
+
 def test_artifact_rules():
     evaluator = RealEvaluator()
     run = TaskRun(
@@ -197,7 +278,8 @@ def test_unknown_rule_isolated():
     result = summary.cases[0]
     assert not result.goal_passed and "未知判定规则" in result.failure_reason
     assert summary.goal_completion_rate == 0.0
-    assert summary.subtask_completion_rate is None  # 隔离用例 subtasks_total=0，分母为空
+    # 子任务总数按测试标准保留为 1，全部计为未完成（不丢分母）。
+    assert result.subtasks_total == 1 and summary.subtask_completion_rate == 0.0
 
 
 def test_goal_requires_completed_status():

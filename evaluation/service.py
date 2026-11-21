@@ -1,7 +1,7 @@
 """D的接口：运行证据核验和批量指标。"""
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -68,12 +68,16 @@ class Evaluator(Protocol):
         workflow: Workflow,
         read_evidence: ReadEvidence,
         answer_request: Callable[[HumanRequest], HumanReply],
+        *,
+        rosters: Mapping[str, tuple[str, ...]] | None = None,
     ) -> EvaluationSummary:
         """接收课程用例cases、workflow/engine.py:create_workflow(...)返回的workflow、
         local_tools/workspace.py:LocalTools.read_evidence(...)读取函数和answer_request答复函数。
+        可选rosters以case_id为键给出该用例所属群的agent名单；缺项按回退链取名单：
+        workflow.agents.list_agents(...)，再回退旧三角色。名单相同的相邻用例复用同一群聊。
 
         将creator_id、kind、participants发送到workflow/engine.py:Workflow.open_conversation(...)，接收conversation。
-        将conversation_id、user_id、goal、coordinator_id发送到workflow/engine.py:Workflow.start_task(...)，接收update。
+        将conversation_id、user_id、goal、coordinator_id（名单第一个agent）发送到workflow/engine.py:Workflow.start_task(...)，接收update。
         将task_id、user_id发送到workflow/engine.py:Workflow.run_until_blocked(...)，接收update。
         将待答的HumanRequest传给answer_request，接收reply并发送到workflow/engine.py:Workflow.submit_reply(...)，接收update。
         任务结束后，将task_id发送到workflow/engine.py:Workflow.get_run(...)，接收run。
@@ -109,9 +113,14 @@ class Evaluator(Protocol):
 #   elapsed_seconds = final_output_at - assigned_at（缺最终输出时为 None）
 #   human_wait_seconds 原样透传（由工作流在 submit_reply 时累计）
 #   完成率分母为 0 时对应值为 None
+#
+# 名单回退链：run_suite 的 rosters 显式参数 → workflow.agents.list_agents()
+# → 旧三角色兜底（保封闭测试集零改动可跑）；协调者取名单第一个 agent。
+# 同群续作：名单相同的相邻用例复用同一群聊，名单变化即开新群。
+# 单例失败隔离：子任务总数按 case.criteria 保留、全部计为未完成（不丢分母）。
 # ---------------------------------------------------------------------------
 
-# 参与者约定对齐 demo/scenarios.py，评测入口按同一约定装配 workflow。
+# 兜底参与者约定，对齐 demo/scenarios.py；运行时以 rosters/workflow 名单优先。
 USER_ID = "user"
 COORDINATOR_ID = "coordinator"
 AGENT_IDS = ("coordinator", "researcher", "writer")
@@ -120,6 +129,11 @@ MAX_ADVANCE_ROUNDS = 20
 
 def _find_artifact(run: TaskRun, name):
     return next((ref for ref in run.artifacts if ref.name == name), None)
+
+
+def _subtask_total(case: EvaluationCase) -> int:
+    # 测试标准中的子任务维度：scope != "goal" 的检查项按 scope 分组计数。
+    return len({criterion.scope for criterion in case.criteria if criterion.scope != "goal"})
 
 
 def _expected_fields(expected: JSONValue):
@@ -137,27 +151,55 @@ class RealEvaluator:
         workflow: Workflow,
         read_evidence: ReadEvidence,
         answer_request: Callable[[HumanRequest], HumanReply],
+        *,
+        rosters: Mapping[str, tuple[str, ...]] | None = None,
     ) -> EvaluationSummary:
-        conversation = workflow.open_conversation(
-            USER_ID, "group",
-            (Participant(USER_ID, "human"), *(Participant(agent_id, "agent") for agent_id in AGENT_IDS)),
-        )
+        # 按名单变化分组：名单相同的相邻用例（同场景 Task1→Task2）复用同一群聊，
+        # 名单变化即开新群。rosters 键为 case_id；缺项走名单回退链。
         results = []
+        conversation_id = None
+        current_roster = ()
         for case in cases:
+            roster = self._roster_for(case.case_id, rosters, workflow)
+            if roster != current_roster:
+                conversation_id = workflow.open_conversation(
+                    USER_ID, "group",
+                    (Participant(USER_ID, "human"), *(Participant(agent_id, "agent") for agent_id in roster)),
+                ).conversation_id
+                current_roster = roster
             try:
                 results.append(
-                    self._run_case(case, workflow, conversation.conversation_id, read_evidence, answer_request)
+                    self._run_case(
+                        case, workflow, conversation_id, roster[0], read_evidence, answer_request,
+                    )
                 )
             except (KeyError, OSError, PermissionError, ValueError) as error:
-                # 单条用例失败不拖垮整个套件，失败原因进入该用例的记录。
-                results.append(CaseResult(case.case_id, "", False, 0, 0, None, 0.0, (), str(error)))
+                # 单条用例失败不拖垮整个套件；子任务总数按测试标准保留，全部计为未完成。
+                results.append(CaseResult(
+                    case.case_id, "", False, 0, _subtask_total(case), None, 0.0, (), str(error),
+                ))
         return self.summarize(tuple(results))
+
+    @staticmethod
+    def _roster_for(case_id: str, rosters, workflow: Workflow) -> tuple[str, ...]:
+        roster = rosters.get(case_id) if rosters else None
+        if roster:
+            return tuple(roster)
+        agents = getattr(workflow, "agents", None)
+        list_agents = getattr(agents, "list_agents", None)
+        if callable(list_agents):
+            # 兼容 AgentSpec 目录与直接的 id 序列。
+            roster = tuple(getattr(spec, "agent_id", spec) for spec in list_agents())
+            if roster:
+                return roster
+        return AGENT_IDS
 
     def _run_case(
         self, case: EvaluationCase, workflow: Workflow, conversation_id: str,
-        read_evidence: ReadEvidence, answer_request: Callable[[HumanRequest], HumanReply],
+        coordinator_id: str, read_evidence: ReadEvidence,
+        answer_request: Callable[[HumanRequest], HumanReply],
     ) -> CaseResult:
-        update = workflow.start_task(conversation_id, USER_ID, case.goal, COORDINATOR_ID)
+        update = workflow.start_task(conversation_id, USER_ID, case.goal, coordinator_id)
         for _ in range(MAX_ADVANCE_ROUNDS):
             update = workflow.run_until_blocked(update.task_id, USER_ID)
             if not update.pending_requests:
