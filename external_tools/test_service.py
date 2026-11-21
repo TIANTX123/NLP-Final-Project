@@ -6,13 +6,19 @@
 不发网络请求，不读取明文密钥。
 """
 
+import socket
 import sys
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import ArtifactRef, ToolRequest
-from external_tools.service import RealExternalTools
+from external_tools.service import (
+    RealExternalTools, _SafeRedirectHandler, _fetch_deepseek, _validate_url,
+)
+import external_tools.service as service
 
 
 class FakeWorkspace:
@@ -40,6 +46,14 @@ class FakeWorkspace:
 
 def make_request(tool_name, **arguments):
     return ToolRequest("task-1", "sub-1", "action-1", "researcher", tool_name, arguments)
+
+
+# 下载测试用：把所有主机名解析为固定公网 IP，保证离线可跑、不发真实 DNS。
+_PUBLIC_DNS = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+
+def public_dns():
+    return mock.patch.object(service.socket, "getaddrinfo", return_value=_PUBLIC_DNS)
 
 
 def test_tool_catalog():
@@ -118,7 +132,8 @@ def test_search_blank_query():
 def test_download_via_fetch():
     tools = RealExternalTools(fetcher=lambda url: ("标题", "# 内容\n"))
     workspace = FakeWorkspace()
-    result = tools.execute(make_request("download", source="https://example.com/guide/page"), workspace)
+    with public_dns():
+        result = tools.execute(make_request("download", source="https://example.com/guide/page"), workspace)
     assert result.status == "succeeded" and result.data["via"] == "deepseek_fetch"
     assert result.data["source"] == "https://example.com/guide/page"
     assert result.data["bytes"] == len("# 内容\n".encode("utf-8"))
@@ -134,7 +149,8 @@ def test_download_falls_back_to_direct_get():
 
     tools = RealExternalTools(fetcher=broken_fetch, http_get=lambda url: b"raw bytes")
     workspace = FakeWorkspace()
-    result = tools.execute(make_request("download", source="https://example.com/data.bin"), workspace)
+    with public_dns():
+        result = tools.execute(make_request("download", source="https://example.com/data.bin"), workspace)
     assert result.status == "succeeded" and result.data["via"] == "direct_get"
     name, content = workspace.written[0]
     assert name == "data.txt" and content == b"raw bytes"
@@ -151,22 +167,127 @@ def test_download_backup_url():
         return b"ok"
 
     tools = RealExternalTools(fetcher=broken_fetch, http_get=flaky_get)
-    result = tools.execute(
-        make_request("download", source="https://h/slow", backup_url="https://h/fast"), FakeWorkspace(),
-    )
+    with public_dns():
+        result = tools.execute(
+            make_request("download", source="https://h/slow", backup_url="https://h/fast"), FakeWorkspace(),
+        )
     assert result.status == "succeeded" and result.data["source"] == "https://h/fast"
 
 
 def test_download_respects_filename():
     tools = RealExternalTools(fetcher=lambda url: ("t", "正文"), http_get=lambda url: b"x")
-    result = tools.execute(
-        make_request("download", source="https://example.com/a", filename="my report.md"), FakeWorkspace(),
-    )
+    with public_dns():
+        result = tools.execute(
+            make_request("download", source="https://example.com/a", filename="my report.md"), FakeWorkspace(),
+        )
     assert result.status == "succeeded" and result.artifacts[0].name == "my_report.md"
-    result = tools.execute(
-        make_request("download", source="https://example.com/a", filename="notes.md"), FakeWorkspace(),
-    )
+    with public_dns():
+        result = tools.execute(
+            make_request("download", source="https://example.com/a", filename="notes.md"), FakeWorkspace(),
+        )
     assert result.artifacts[0].name == "notes.md"
+
+
+def test_validate_url_rejections():
+    # 字面 IP 与 localhost 不需要 DNS，可离线验证拒绝行为。
+    for url in (
+        "file:///etc/passwd",
+        "ftp://example.com/x",
+        "http:///no-host",
+        "http://127.0.0.1/x",
+        "http://0.0.0.0/x",
+        "http://10.0.0.1/x",
+        "http://172.16.0.1/x",
+        "http://192.168.1.1/x",
+        "http://169.254.1.1/x",
+        "http://[::1]/x",
+        "http://[fe80::1]/x",
+        "https://localhost/x",
+        "https://a.localhost/x",
+    ):
+        try:
+            _validate_url(url)
+        except ValueError:
+            continue
+        raise AssertionError(f"应拒绝下载地址：{url}")
+
+
+def test_validate_url_resolution():
+    fake_infos = [(socket.AF_INET, None, None, "", ("93.184.216.34", 0))]
+    with mock.patch.object(service.socket, "getaddrinfo", return_value=fake_infos):
+        _validate_url("https://example.com/page")  # 公网 IP：通过
+    private_infos = [(socket.AF_INET, None, None, "", ("10.1.2.3", 0))]
+    with mock.patch.object(service.socket, "getaddrinfo", return_value=private_infos):
+        try:
+            _validate_url("https://example.com/page")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("解析为私网地址的主机应被拒绝")
+    with mock.patch.object(service.socket, "getaddrinfo", side_effect=socket.gaierror(8, "fail")):
+        try:
+            _validate_url("https://example.com/page")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("解析失败应 fail-closed")
+
+
+def test_safe_redirect_handler():
+    handler = _SafeRedirectHandler()
+    request = urllib.request.Request("https://example.com/start")
+    try:
+        handler.redirect_request(request, None, 302, "Found", {}, "http://127.0.0.1/x")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("重定向到私网地址应被拒绝")
+    fake_infos = [(socket.AF_INET, None, None, "", ("93.184.216.34", 0))]
+    with mock.patch.object(service.socket, "getaddrinfo", return_value=fake_infos):
+        moved = handler.redirect_request(request, None, 302, "Found", {}, "https://example.com/moved")
+    assert moved is not None  # 合法公网重定向：放行
+
+
+def test_fetch_deepseek_validates_url():
+    try:
+        _fetch_deepseek("file:///etc/passwd")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Fetch 通道应拒绝 file:// 地址")
+
+
+def test_download_rejects_unsafe_urls():
+    calls = []
+
+    def spy_fetch(url):
+        calls.append(("fetch", url))
+        return ("t", "x")
+
+    def spy_get(url):
+        calls.append(("get", url))
+        return b"x"
+
+    tools = RealExternalTools(fetcher=spy_fetch, http_get=spy_get)
+    workspace = FakeWorkspace()
+    result = tools.execute(
+        make_request("download", source="file:///etc/passwd", backup_url="http://192.168.0.1/x"), workspace,
+    )
+    assert result.status == "failed" and calls == [] and workspace.written == []
+    assert [row["via"] for row in result.data["attempts"]] == ["blocked", "blocked"]
+
+    # 主来源解析为私网被拒时，回退仍按顺序尝试合法备选。
+    def selective_dns(host, *args, **kwargs):
+        if host == "bad.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.9.8.7", 0))]
+        return _PUBLIC_DNS
+
+    with mock.patch.object(service.socket, "getaddrinfo", side_effect=selective_dns):
+        result = tools.execute(
+            make_request("download", source="http://bad.example/x", backup_url="https://h/ok"), workspace,
+        )
+    assert result.status == "succeeded" and result.data["source"] == "https://h/ok"
+    assert calls == [("fetch", "https://h/ok")]
 
 
 def main():

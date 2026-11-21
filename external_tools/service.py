@@ -1,8 +1,10 @@
 """D的接口：联网搜索、数据获取和Git操作。"""
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.parse
 import urllib.request
 from typing import Protocol
@@ -173,9 +175,47 @@ def _normalize_name(name: str, ext: str) -> str:
     return clean or "download" + ext
 
 
+def _validate_url(url: str) -> None:
+    """下载访问范围：仅公网 http(s)。拒绝 file:// 等其他协议、本机/回环/
+    链路本地/私网地址；域名解析失败一律拒绝（fail-closed）。"""
+    parts = urllib.parse.urlsplit(str(url))
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"仅允许 http(s) 下载地址：{parts.scheme or '空'}")
+    host = parts.hostname
+    if not host:
+        raise ValueError("下载地址缺少主机名。")
+    host = host.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("禁止下载本机地址。")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as error:
+        raise ValueError(f"下载地址无法解析：{host}") from error
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        if (address.is_loopback or address.is_unspecified
+                or address.is_link_local or address.is_private):
+            raise ValueError(f"禁止下载内网或本机地址：{host}")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向逐跳复检：每一跳的目标都必须是可下载的公网 http(s) 地址。"""
+
+    max_repeats = 4
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _http_get(url: str) -> bytes:
+    _validate_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+    with _OPENER.open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
         content = response.read(DOWNLOAD_MAX_BYTES + 1)
     if len(content) > DOWNLOAD_MAX_BYTES:
         raise ValueError("下载内容超过大小上限。")
@@ -183,6 +223,7 @@ def _http_get(url: str) -> bytes:
 
 
 def _fetch_deepseek(url: str) -> tuple[str, str]:
+    _validate_url(url)
     payload = _post_json("/v1/tools/fetch", {"url": url[:8192]}, FETCH_TIMEOUT_SECONDS)
     return str(payload.get("title") or ""), str(payload.get("content") or "")
 
@@ -202,7 +243,7 @@ class RealExternalTools:
         return (
             _tool("search", "联网搜索并返回可下载来源：DeepSeek搜索优先，ddgs、Wikipedia依次回退", "query"),
             _tool(
-                "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底",
+                "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底；仅接受公网 http(s) 地址",
                 "source", optional=("filename", "backup_url"),
             ),
         )
@@ -246,6 +287,11 @@ class RealExternalTools:
         attempts = []
         for label, url in sources:
             if not url:
+                continue
+            try:
+                _validate_url(url)
+            except ValueError as error:
+                attempts.append({"via": "blocked", "url": url, "error": str(error)})
                 continue
             name = str(request.arguments.get("filename") or "") or _filename_from_url(url)
             try:

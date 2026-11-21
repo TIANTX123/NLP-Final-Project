@@ -15,6 +15,8 @@
 
 容错模式对齐 demo：`search` 按 DeepSeek Search API → `ddgs` → Wikipedia 依次回退；`download` 按 DeepSeek Fetch API（Markdown，存 `.md`）→ 直连 GET（存 `.txt`）回退，再按可选 `backup_url` 回退；全部失败时错误汇总写入 `ToolResult.error`。
 
+**下载访问范围**：仅接受公网 http(s) 地址——拒绝 `file://` 等其他协议、回环/本机/链路本地/私网地址（含域名解析出的 IP），域名解析失败一律拒绝；重定向逐跳复检目标并限制跳数；DeepSeek Fetch 通道同样先做 URL 预检。被拒来源记入 `attempts`（`via="blocked"`）后继续尝试下一来源。
+
 ## 环境说明（复现环境）
 
 > 作者开发机的环境（conda 环境名、密钥注入方式、shell 配置、本地路径等）均为本机专属，不在此记录、也不构成复现前提；请完全按本节从零搭建。
@@ -38,7 +40,7 @@
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m external_tools.test_service` | 离线 | 10 项：工具目录与授权标记（不含 `git_*`）、分发与未知工具（含 Git 请求被拒）、搜索回退顺序、下载落盘通道（搜索来源与下载通道用注入的假实现，不发网络请求） |
+| `python -m external_tools.test_service` | 离线 | 15 项：工具目录与授权标记（不含 `git_*`）、分发与未知工具（含 Git 请求被拒）、搜索回退顺序、下载落盘通道与 URL 访问范围（搜索来源与下载通道用注入的假实现，不发网络请求） |
 | `python -m external_tools.live_check` | 联网 | 真实冒烟 search → download → write_file；先 `export DEEPSEEK_API_KEY=<你的key>`，脚本只输出 present/absent，绝不输出明文 |
 
 两个文件同时兼容 pytest 收集。
@@ -85,6 +87,8 @@ Scope: web search and data retrieval. Git is provided entirely by C. Call chain:
 
 Failure handling mirrors the demo: `search` falls back DeepSeek Search API → `ddgs` → Wikipedia; `download` falls back DeepSeek Fetch API (Markdown, saved as `.md`) → direct GET (saved as `.txt`), then the optional `backup_url`; when everything fails, the collected errors go into `ToolResult.error`.
 
+**Download access scope**: only public http(s) URLs are accepted — non-http(s) schemes such as `file://`, loopback/localhost/link-local/private addresses (including resolved IPs), and unresolvable hostnames are all rejected; every redirect hop is re-validated with a hop cap; the DeepSeek Fetch channel applies the same URL pre-check. A rejected source is recorded in `attempts` (`via="blocked"`) and the next source is still tried.
+
 ## Environment (reproduction)
 
 > The author's development machine setup (conda env name, key injection method, shell config, local paths) is machine-specific and intentionally not documented here; it is not a prerequisite for reproduction. Build from scratch exactly as described in this section.
@@ -108,7 +112,7 @@ Failure handling mirrors the demo: `search` falls back DeepSeek Search API → `
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m external_tools.test_service` | offline | 10 checks: tool catalog and approval flags (no `git_*`), dispatch and unknown tools (including rejected Git requests), search fallback order, download write path (search sources and download channels are injected fakes — no network) |
+| `python -m external_tools.test_service` | offline | 15 checks: tool catalog and approval flags (no `git_*`), dispatch and unknown tools (including rejected Git requests), search fallback order, download write path and URL access scope (search sources and download channels are injected fakes — no network) |
 | `python -m external_tools.live_check` | online | real smoke search → download → write_file; run `export DEEPSEEK_API_KEY=<your key>` first; the script only prints present/absent, never the secret |
 
 Both files are also collectable by pytest.
