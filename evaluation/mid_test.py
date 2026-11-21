@@ -1,6 +1,6 @@
 """Mid_Test 场景装载器：把课程发布的多场景 md 定义转为评测用例与名单。
 
-输入目录结构（课程中期测试集；默认路径见 AGENTS.md 红线 8 的记载）：
+输入目录结构（课程中期测试集；本机路径由验证/调用方显式传入，不写入代码）：
     <directory>/scenario_*/01_role_initialization.md   # 群成员与角色提示
     <directory>/scenario_*/0N_task_N.md                # 每个任务贴到群里的目标
 
@@ -18,8 +18,6 @@ from pathlib import Path
 import re
 
 from evaluation.service import Criterion, EvaluationCase
-
-DEFAULT_MID_TEST_DIR = Path(r"D:\git\myProjects\NLP\Final Project\Mid_Test")
 
 ROLE_INIT_NAME = "01_role_initialization.md"
 
@@ -83,8 +81,8 @@ def _scenario_dirs(directory: Path) -> list[Path]:
     return found
 
 
-def load_mid_test(directory=DEFAULT_MID_TEST_DIR):
-    """读取场景目录，返回 (cases, rosters)。目录可传参覆盖默认课程测试集路径。"""
+def load_mid_test(directory):
+    """读取场景目录，返回 (cases, rosters)。目录由调用方显式传入（本机路径不进代码）。"""
     directory = Path(directory)
     cases = []
     rosters = {}

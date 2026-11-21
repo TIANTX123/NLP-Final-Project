@@ -54,13 +54,13 @@ AGENT_IDS = ("coordinator", "researcher", "writer")  # 兜底名单，对齐 dem
 
 ## Mid_Test 场景装载器
 
-`evaluation/mid_test.py:load_mid_test(directory=DEFAULT_MID_TEST_DIR)` 把课程发布的多场景 md（`scenario_*/01_role_initialization.md` 的 Agent ID 表 + `0N_task_N.md` 的 ```text 围栏块）装为 `(cases, rosters)`：每条任务一个用例（`task_completed` 机械完成 + `quality_llm` 质量展示），`focus` 按任务目标关键词归类验收提示；`rosters` 供 `run_suite(rosters=...)` 实现同群续作与分群。机制通用化，不绑定具体场景数量与命名。
+`evaluation/mid_test.py:load_mid_test(directory)` 把课程发布的多场景 md（`scenario_*/01_role_initialization.md` 的 Agent ID 表 + `0N_task_N.md` 的 ```text 围栏块）装为 `(cases, rosters)`：每条任务一个用例（`task_completed` 机械完成 + `quality_llm` 质量展示），`focus` 按任务目标关键词归类验收提示；`rosters` 供 `run_suite(rosters=...)` 实现同群续作与分群。机制通用化，不绑定具体场景数量与命名；测试集目录由调用方/验证显式传入，不写入代码。
 
 ```python
 from evaluation.mid_test import load_mid_test
 from evaluation.service import RealEvaluator
 
-cases, rosters = load_mid_test()  # 默认读课程 Mid_Test 目录，可传参覆盖
+cases, rosters = load_mid_test(mid_test_dir)  # 目录由调用方传入，本机路径不进代码
 summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
 ```
 
@@ -140,13 +140,13 @@ The coordinator is the first agent of the roster. Adjacent cases with the same r
 
 ## Mid_Test scenario loader
 
-`evaluation/mid_test.py:load_mid_test(directory=DEFAULT_MID_TEST_DIR)` loads the course's multi-scenario markdown (the Agent ID table in `scenario_*/01_role_initialization.md` plus the ```text fenced goal in `0N_task_N.md`) into `(cases, rosters)`: one case per task (`task_completed` mechanical completion + `quality_llm` display-only quality), with `focus` classified from the task goal keywords; `rosters` feeds `run_suite(rosters=...)` for same-group continuation and grouping. The mechanism is generic — not bound to specific scenario counts or names.
+`evaluation/mid_test.py:load_mid_test(directory)` loads the course's multi-scenario markdown (the Agent ID table in `scenario_*/01_role_initialization.md` plus the ```text fenced goal in `0N_task_N.md`) into `(cases, rosters)`: one case per task (`task_completed` mechanical completion + `quality_llm` display-only quality), with `focus` classified from the task goal keywords; `rosters` feeds `run_suite(rosters=...)` for same-group continuation and grouping. The mechanism is generic — not bound to specific scenario counts or names; the test-set directory is passed in explicitly by the caller/verification step, never hard-coded.
 
 ```python
 from evaluation.mid_test import load_mid_test
 from evaluation.service import RealEvaluator
 
-cases, rosters = load_mid_test()  # defaults to the course Mid_Test directory; override via argument
+cases, rosters = load_mid_test(mid_test_dir)  # directory supplied by the caller; no machine paths in code
 summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
 ```
 
