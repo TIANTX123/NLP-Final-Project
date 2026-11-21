@@ -44,8 +44,8 @@ class ExternalTools(Protocol):
 # A 接入），非 Git 工具原样委托 D。unknown 保留、git_status 核查、批准
 # 绑定均由适配器承担；本模块不实现、不声明任何 git_* 工具。
 #
-# 密钥安全：DEEPSEEK_API_KEY 只从环境变量读取，仅用于 Authorization 头，
-# 绝不打印、写日志或拼进错误消息。
+# 密钥安全：DEEPSEEK_API_KEY、SERPAPI_API_KEY 只从环境变量读取，仅用于
+# Authorization 头/请求参数，绝不打印、写日志或拼进错误消息。
 # ---------------------------------------------------------------------------
 
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
@@ -93,6 +93,30 @@ def _post_json(path: str, payload: dict, timeout_seconds: float) -> dict:
     )
     with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def _search_serpapi(query: str, count: int) -> list[dict]:
+    key = os.environ.get("SERPAPI_API_KEY", "")
+    if not key:
+        raise RuntimeError("未配置 SERPAPI_API_KEY。")
+    params = urllib.parse.urlencode({
+        "engine": "google", "q": query[:128], "num": str(count), "api_key": key,
+    })
+    request = urllib.request.Request(
+        f"https://serpapi.com/search.json?{params}", headers={"User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    rows = []
+    for row in payload.get("organic_results") or []:
+        url = str(row.get("link") or "")
+        if url:
+            rows.append({
+                "title": str(row.get("title") or ""),
+                "url": url,
+                "snippet": str(row.get("snippet") or ""),
+            })
+    return rows
 
 
 def _search_deepseek(query: str, count: int) -> list[dict]:
@@ -153,6 +177,7 @@ def _search_wikipedia(query: str, count: int) -> list[dict]:
 
 
 SEARCH_PROVIDERS = (
+    ("serpapi", _search_serpapi),
     ("deepseek", _search_deepseek),
     ("ddgs", _search_ddgs),
     ("wikipedia", _search_wikipedia),
@@ -241,7 +266,7 @@ class RealExternalTools:
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return (
-            _tool("search", "联网搜索并返回可下载来源：DeepSeek搜索优先，ddgs、Wikipedia依次回退", "query"),
+            _tool("search", "联网搜索并返回可下载来源：SerpAPI优先，DeepSeek、ddgs、Wikipedia依次回退", "query"),
             _tool(
                 "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底；仅接受公网 http(s) 地址",
                 "source", optional=("filename", "backup_url"),

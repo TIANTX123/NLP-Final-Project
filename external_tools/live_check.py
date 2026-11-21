@@ -3,8 +3,8 @@
 运行（仓库根目录）：
     source ~/.bashrc && conda run -n NLPmultiAgents python -m external_tools.live_check
 
-密钥经环境变量 DEEPSEEK_API_KEY 注入，本脚本只检查其是否存在
-（输出 present/absent），绝不打印、记录或以任何形式输出明文。
+密钥经环境变量 DEEPSEEK_API_KEY / SERPAPI_API_KEY 注入，本脚本只检查其是否
+存在（输出 present/absent），绝不打印、记录或以任何形式输出明文。
 """
 
 import os
@@ -39,6 +39,7 @@ class SmokeWorkspace:
 
 def main():
     print(f"DEEPSEEK_API_KEY: {'present' if os.environ.get('DEEPSEEK_API_KEY') else 'absent'}")
+    print(f"SERPAPI_API_KEY: {'present' if os.environ.get('SERPAPI_API_KEY') else 'absent'}")
     tools = RealExternalTools()
     workspace = SmokeWorkspace()
 

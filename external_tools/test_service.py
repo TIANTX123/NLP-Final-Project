@@ -6,6 +6,8 @@
 不发网络请求，不读取明文密钥。
 """
 
+import json
+import os
 import socket
 import sys
 import urllib.request
@@ -16,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import ArtifactRef, ToolRequest
 from external_tools.service import (
-    RealExternalTools, _SafeRedirectHandler, _fetch_deepseek, _validate_url,
+    RealExternalTools, _SafeRedirectHandler, _fetch_deepseek, _search_serpapi, _validate_url,
 )
 import external_tools.service as service
 
@@ -108,6 +110,80 @@ def test_search_fallback_order():
     assert result.data["primary"] == "https://a/1"
     assert result.data["backup"] == "https://a/2"
     assert result.data["attempts"] == [{"provider": "deepseek", "error": "网络不可用"}]
+
+
+def test_search_chain_order_serpapi_first():
+    calls = []
+
+    def make(name, rows=None):
+        def provider(query, count):
+            calls.append(name)
+            if rows is None:
+                raise OSError(f"{name} 不可用")
+            return rows
+        return provider
+
+    chain = (
+        ("serpapi", make("serpapi")),
+        ("deepseek", make("deepseek")),
+        ("ddgs", make("ddgs")),
+        ("wikipedia", make("wikipedia", [{"title": "w", "url": "https://w/1", "snippet": "sw"}])),
+    )
+    result = RealExternalTools(search_providers=chain).execute(
+        make_request("search", query="q"), FakeWorkspace(),
+    )
+    assert calls == ["serpapi", "deepseek", "ddgs", "wikipedia"]
+    assert result.status == "succeeded" and result.data["provider"] == "wikipedia"
+    assert result.data["attempts"] == [
+        {"provider": name, "error": f"{name} 不可用"} for name in ("serpapi", "deepseek", "ddgs")
+    ]
+
+
+def test_search_serpapi_success_short_circuits():
+    def later(query, count):
+        raise AssertionError("不应回退到后续来源")
+
+    rows = [
+        {"title": "t", "url": "https://s/1", "snippet": "x"},
+        {"title": "u", "url": "https://s/2", "snippet": "y"},
+    ]
+    result = RealExternalTools(search_providers=(("serpapi", lambda q, c: rows), ("deepseek", later))).execute(
+        make_request("search", query="q"), FakeWorkspace(),
+    )
+    assert result.status == "succeeded" and result.data["provider"] == "serpapi"
+    assert result.data["primary"] == "https://s/1" and result.data["backup"] == "https://s/2"
+
+
+def test_search_serpapi_requires_key():
+    saved = os.environ.pop("SERPAPI_API_KEY", None)
+    try:
+        try:
+            _search_serpapi("q", 5)
+        except RuntimeError as error:
+            assert "SERPAPI_API_KEY" in str(error)
+        else:
+            raise AssertionError("缺少 SERPAPI_API_KEY 应直接报错")
+    finally:
+        if saved is not None:
+            os.environ["SERPAPI_API_KEY"] = saved
+
+
+def test_search_serpapi_parses_results():
+    payload = json.dumps({"organic_results": [
+        {"title": "一", "link": "https://a/1", "snippet": "s1"},
+        {"title": "二", "link": "https://a/2", "snippet": "s2"},
+        {"title": "无链接", "link": ""},
+    ]}).encode("utf-8")
+    response = mock.MagicMock()
+    response.__enter__.return_value = response
+    response.read.return_value = payload
+    with mock.patch.dict(os.environ, {"SERPAPI_API_KEY": "test-fake-key"}), \
+            mock.patch.object(service.urllib.request, "urlopen", return_value=response):
+        rows = _search_serpapi("q", 5)
+    assert rows == [
+        {"title": "一", "url": "https://a/1", "snippet": "s1"},
+        {"title": "二", "url": "https://a/2", "snippet": "s2"},
+    ]
 
 
 def test_search_all_fail():
