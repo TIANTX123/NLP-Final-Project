@@ -14,6 +14,7 @@
     # start_task(..., goal=任务文本, coordinator_id=agents.get_pack().coordinator_id)
 """
 
+from agents.outcome_summary import compose_task_outcome_summary
 from agents.roles import DEFAULT_PACK, RoleConfig, ScenarioPack
 from agents.service import DeepSeekAgentService, create_agent_service
 
@@ -22,5 +23,6 @@ __all__ = [
     "DeepSeekAgentService",
     "RoleConfig",
     "ScenarioPack",
+    "compose_task_outcome_summary",
     "create_agent_service",
 ]

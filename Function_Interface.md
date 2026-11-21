@@ -32,7 +32,7 @@
 
 | 功能 | 对应链路 |
 | --- | --- |
-| 文档任务使用 `.md` 和 `.txt` | `workflow/engine.py:Workflow.run_until_blocked(...)` 将工具说明放入 `contracts.py:AgentContext.tools` → `agents/decision.py:AgentService.decide(context)` 选择工具 → `local_tools/workspace.py:LocalTools.execute(request)` 校验文档类型。外部工具下载的文档通过同一文件的 `WorkspaceAccess.write_file(...)` 保存。 |
+| 普通文档优先 `.md` / `.txt`；幻灯片/浏览器演示允许 `.html` | `workflow/engine.py:Workflow.run_until_blocked(...)` 将工具说明放入 `contracts.py:AgentContext.tools` → `agents/decision.py:AgentService.decide(context)` 按任务类型选择产物格式（B 提示词允许演示类 `.html` / `text/html`）→ `local_tools/workspace.py:LocalTools.execute(request)` 校验并保存。外部工具下载的文档通过同一文件的 `WorkspaceAccess.write_file(...)` 保存。同场景 Task2 前可由 `agents.compose_task_outcome_summary(...)`（或 `DeepSeekAgentService.compose_task_outcome_summary`）生成 Task1 成果摘要，经 A 注入 `goal` / `memories` 后交给 `decide`。 |
 | 界面简单实用 | `main.py:run(workflow)` 通过 `workflow/engine.py:Workflow` 的 `open_conversation(...)`、`send_message(...)`、`advance_chat(...)` 和 `read_messages(...)` 建立会话和收发消息，通过 `start_task(...)`、`run_until_blocked(...)` 和 `submit_reply(...)` 提交任务、查看进度和回复确认。 |
 | 使用DeepSeek或HKGAI | `agents/decision.py:AgentService.decide(context)` 接入课程允许的模型，将模型输出整理成 `contracts.py:AgentDecision`，返回给 `workflow/engine.py:Workflow.run_until_blocked(...)` 或同一文件的 `advance_chat(...)`。 |
 
@@ -80,7 +80,7 @@ These features share one flow. C provides tool names and parameter details to A 
 
 | Feature | Corresponding flow |
 | --- | --- |
-| Document tasks use `.md` and `.txt` | `workflow/engine.py:Workflow.run_until_blocked(...)` puts tool descriptions in `contracts.py:AgentContext.tools` → `agents/decision.py:AgentService.decide(context)` chooses a tool → `local_tools/workspace.py:LocalTools.execute(request)` checks the document format. External tools save downloaded documents through `WorkspaceAccess.write_file(...)` in the same file. |
+| Ordinary documents prefer `.md` / `.txt`; slide or browser demos may use `.html` | `workflow/engine.py:Workflow.run_until_blocked(...)` puts tool descriptions in `contracts.py:AgentContext.tools` → `agents/decision.py:AgentService.decide(context)` chooses artifact format by task (B prompts allow demo `.html` / `text/html`) → `local_tools/workspace.py:LocalTools.execute(request)` checks and saves. External tools save downloads through `WorkspaceAccess.write_file(...)`. Before same-scenario Task2, A may call `agents.compose_task_outcome_summary(...)` (or `DeepSeekAgentService.compose_task_outcome_summary`) and inject the Task1 summary into `goal` / `memories` for `decide`. |
 | Simple and practical interface | `main.py:run(workflow)` uses `open_conversation(...)`, `send_message(...)`, `advance_chat(...)`, and `read_messages(...)` from `workflow/engine.py:Workflow` to open chats and exchange messages. It uses `start_task(...)`, `run_until_blocked(...)`, and `submit_reply(...)` to submit tasks, check progress, and answer requests. |
 | Use DeepSeek or HKGAI | `agents/decision.py:AgentService.decide(context)` uses a model allowed by the course, converts the model output into `contracts.py:AgentDecision`, and returns it to `workflow/engine.py:Workflow.run_until_blocked(...)` or `advance_chat(...)` in the same file. |
 

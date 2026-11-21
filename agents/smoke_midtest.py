@@ -6,6 +6,10 @@
 
 需要 agents/.env 中已配置 DEEPSEEK_API_KEY。
 不读 Mid_Test 目录；角色 prompt 内嵌自老师 01_role_initialization.md。
+
+同场景 Task2（本脚本默认只跑 Task1）：Task1 结束后应调用
+`agents.compose_task_outcome_summary(...)`（或 `DeepSeekAgentService.compose_task_outcome_summary`），
+把摘要注入新 `goal` 前缀或 memory，再在同一群聊 `start_task`；本冒烟不强制改 A 集成。
 """
 
 from __future__ import annotations

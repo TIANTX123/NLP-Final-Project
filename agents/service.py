@@ -16,17 +16,24 @@ from contracts import (
     AgentContext,
     AgentDecision,
     AgentSpec,
+    ArtifactRef,
     AskHuman,
     CallTool,
     Delegate,
     Finish,
+    HumanReply,
+    HumanRequest,
+    Message,
     RespondToDelegation,
     SendDirectMessage,
     SendMessage,
+    Subtask,
+    ToolRecord,
     ToolSpec,
 )
 
 from agents.llm_client import DeepSeekClient, FakeLLM, LLMClient, LLMError
+from agents.outcome_summary import compose_task_outcome_summary
 from agents.parse import ParseError, parse_decision
 from agents.prompts import build_messages
 from agents.roles import DEFAULT_PACK, RoleConfig, ScenarioPack
@@ -59,8 +66,11 @@ SIDE_EFFECT_CLAIM_MARKERS = (
     "已测试",
     "已提交",
     "已推送",
+    "已写出 html",
+    "已写出html",
     "created file",
     "wrote file",
+    "wrote html",
     "ran script",
     "git push",
     "git commit",
@@ -345,6 +355,30 @@ class DeepSeekAgentService:
 
     def list_agents(self) -> tuple[AgentSpec, ...]:
         return self.pack.specs()
+
+    def compose_task_outcome_summary(
+        self,
+        *,
+        goal: str,
+        task_status: str | None = None,
+        finish_summary: str | None = None,
+        subtasks: Sequence[Subtask] = (),
+        artifacts: Sequence[ArtifactRef] = (),
+        tool_records: Sequence[ToolRecord] = (),
+        messages: Sequence[Message] = (),
+        human_replies: Sequence[tuple[HumanRequest, HumanReply]] = (),
+    ) -> str:
+        """生成 Task1 结构化成果摘要，供 A 注入同场景 Task2 的 goal / memories。"""
+        return compose_task_outcome_summary(
+            goal=goal,
+            task_status=task_status,
+            finish_summary=finish_summary,
+            subtasks=subtasks,
+            artifacts=artifacts,
+            tool_records=tool_records,
+            messages=messages,
+            human_replies=human_replies,
+        )
 
     def _client(self) -> LLMClient:
         if self.llm is not None:
