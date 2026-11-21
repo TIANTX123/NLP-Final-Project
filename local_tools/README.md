@@ -4,7 +4,8 @@
 已增加真实 Docker Python 脚本运行与测试，以及独立经验的持久化、提取和相关性检索。
 可选的独立 Git 后端支持离线真实提交、清单核验和重启恢复；显式配置远端后，支持
 固定 HTTPS 目标的受限推送、认证与不确定结果核查。已在内部 HTTPS 测试远端验收，
-正式 A/D 接入和真实 GitHub 验收仍待完成。Python 沙箱继续断网，不接触 Git 卷或凭据。
+新增 `GitToolsAdapter` 对齐 D 的 Git 工具与持久批准记录，见 [Git 接口与授权适配](GIT_ADAPTER.md)。
+正式 A 仍需接入认证后的批准钩子与界面；真实 GitHub 验收待完成。Python 沙箱继续断网。
 现有 `workspace.py`、`memory.py` 和 `contracts.py` 的协议没有修改。
 可选 `DockerAppRunner` 提供持续应用、本机 URL、持久业务数据与数据快照导出，见
 [应用运行与持久数据交接](APPLICATIONS.md)。它独立于限时脚本通道，默认不启用。
@@ -295,6 +296,11 @@ shell、Python `-c` / `-m`、任意宿主机程序被拒绝。Git 默认禁用�
 
 ## 离线 Git：DockerGitRunner
 
+模型工具接入请使用 `external = c.external_tools(d_external_tools)`，将其注入 A 原
+`external_tools` 参数，并接入 [两个可信授权入口](GIT_ADAPTER.md#组装与两个可信授权入口)。
+下列示例是底层可信通道，不能代替用户批准核验。适配器使用不可变 artifact 提交，
+公开参数及恢复规则见 GIT_ADAPTER；不需要 D 执行独立 `git add`。
+
 先在项目根目录显式构建镜像。构建时安装 Git 需要网络，运行时离线 Git 操作始终断网。
 从上一阶段升级时需重新构建镜像，以包含只读的凭据读取程序。
 镜像首次使用时解析为内容 ID，当前 runner 后续固定使用该 ID；运行不会自动构建或拉取。
@@ -324,8 +330,8 @@ head = workspace.run_command(
 ```
 
 这是受限调用协议，不是任意 Git CLI 转发。`-C` 只能为 `tasks/<task_key>`；task_key 为
-1–128 个字母、数字、下划线或短横线，首字符为字母或数字。A/D 负责统一从原 task_id
-映射，不合格式的编号可统一使用其完整 SHA-256。C 不掌握请求的 task_id 或审批记录。
+1–128 个字母、数字、下划线或短横线，首字符为字母或数字。GitToolsAdapter 对所有 task_id
+统一使用 `task-` 加完整 UTF-8 SHA-256；原始底层调用自身不掌握 ToolRequest 或审批记录。
 
 - `commit` 显式选择 1–120 个不同文件，路径相对任务目录；沿用单文件限制，总计最多
   8 MiB。提交信息为非空单行 UTF-8，最多 4096 字节。每任务最多保留 32 个候选。
@@ -411,9 +417,10 @@ TLS 证书与主机名校验保持开启，可由可信部署提供 `ca_certific
 属于应用限制，不等同于网络层单域名出口策略。测试使用不开放宿主机端口的内部 Docker
 网络及临时 HTTPS bare 仓库，实际走与生产相同的认证、TLS 和 Git 传输路径，没有 file:// 后门。
 
-**审批仍由 A/D 负责**：当前接口没有 action_id 或批准凭据，C 无法独立确认用户是否批准。
-D 须将批准中的 URL、ref、完整提交及文件摘要与实际配置和候选核对后再调用 C。
-`tests/test_git_remote.py` 的测试 D 适配器演示了该绑定，不是正式 D 实现。
+**A 负责真实用户认证**：底层 run_command 没有 action_id 或批准凭据。新增 GitToolsAdapter
+在 ToolRequest 层保存和核对完整目标、清单及批准记录；必须由 A 接入 prepare_approval/
+record_reply，原始 workspace 不应暴露给模型。实际适配器和接入测试见 GIT_ADAPTER，
+`tests/test_git_remote.py` 原测试适配器仅用于旧后端测试。
 
 ## A / 组装入口必须显式登记最终交付
 
@@ -513,8 +520,8 @@ D 仍需独立核验实际产物。
 ### 持久化与故障
 
 与文件服务共用 `state.sqlite3`，新增 memories、memory_terms、memory_evidence、memory_learning 表。
-存储版本支持从 1/2/3/4 事务性升级到 5（2 加入记忆，3 加入 Git 状态，4 加入发布记录，
-5 加入应用登记），保留已有文件快照、
+存储版本支持从 1/2/3/4/5 事务性升级到 6（2 加入记忆，3 加入 Git 状态，4 加入发布记录，
+5 加入应用登记，6 加入 Git 适配候选与批准记录），保留已有文件快照、
 操作记录和交付记录；新旧版本 C 代码
 不应同时操作已经升级的目录。学习与索引写入同一事务，多实例重复提交不会重复插入。
 SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方式，便于单独记录
@@ -526,6 +533,7 @@ SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方
 runs/c/
 ├── state.sqlite3                # 快照、执行/交付、记忆、Git 与应用资源登记
 ├── git-locks/                   # 启用 Git 时的跨进程任务锁
+├── git-adapter-locks/           # GitToolsAdapter 请求与授权执行锁
 ├── app-locks/                   # 启用应用时的跨进程生命周期锁
 └── workspaces/
     └── <agent_id 的 SHA-256>/   # 真实可修改文件
@@ -582,4 +590,7 @@ NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 NLP_C_APP_TESTS=1 python3 -B -m unittest 
 卷持久化、丢失应答/容器中断后的冻结内容恢复、损坏拒绝、网络/宿主机隔离及 hooks 禁用。
 远端测试覆盖真实认证推送、固定旧候选、重复核查、已有/竞争分支、远端漂移、断连和真实
 超时、凭据/TLS/重定向限制，以及原 DemoWorkflow 的批准、拒绝与重复答复处理。
-其中 A/B 仍为演示实现、D 为测试适配器；正式模型与正式部署的联调不由这些测试代替。
+旧远端测试中 A/B 仍为演示实现、D 为测试适配器。新增 test_git_adapter_integration.py
+验证本次实际 C 适配器，并可设置 NLP_C_D_BRANCH_TESTS=1 加载本地固定 dev-d 提交验证委托。
+第 4 阶段全部开关启用后共 198 项：193 通过、5 项 Windows 原生跳过、无失败；正式模型、
+UI 与部署的联调不由这些测试代替，复现步骤见 GIT_ADAPTER。

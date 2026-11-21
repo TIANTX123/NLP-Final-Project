@@ -17,6 +17,11 @@ class CServices:
     local_tools: FileLocalTools
     memory: PersistentMemory
 
+    def external_tools(self, delegate=None):
+        """Wrap D's ExternalTools in C's Git contract and approval adapter."""
+        from local_tools.git_adapter import GitToolsAdapter
+        return GitToolsAdapter(self.local_tools, delegate)
+
     def finalize(self, run: TaskRun) -> None:
         """Publish an authenticated terminal TaskRun before UI/evaluation reads it.
 

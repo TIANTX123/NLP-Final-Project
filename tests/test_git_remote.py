@@ -419,7 +419,7 @@ class RemoteIntegrationTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result)
         self.assertEqual(json.loads(result.stdout)["expected_oid"], self.candidate["commit_id"])
         with upgraded._storage.transaction() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
 
 
 if __name__ == "__main__":

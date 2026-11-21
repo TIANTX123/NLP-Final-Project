@@ -3,6 +3,7 @@ local_tools/DELIVERY.md
 local_tools/DELIVERY_FILES.txt
 local_tools/Dockerfile.app
 local_tools/Dockerfile.git
+local_tools/GIT_ADAPTER.md
 local_tools/GIT_DESIGN.md
 local_tools/INTEGRATION.md
 local_tools/README.md
@@ -20,6 +21,8 @@ local_tools/_windows_job.py
 local_tools/app_runner.py
 local_tools/app_service.py
 local_tools/docker_runner.py
+local_tools/git_adapter.py
+local_tools/git_contract.py
 local_tools/git_publication.py
 local_tools/git_remote.py
 local_tools/git_runner.py
@@ -35,6 +38,8 @@ tests/test_app_integration.py
 tests/test_apps.py
 tests/test_c_integration.py
 tests/test_docker_integration.py
+tests/test_git_adapter.py
+tests/test_git_adapter_integration.py
 tests/test_git_integration.py
 tests/test_git_remote.py
 tests/test_git_service.py

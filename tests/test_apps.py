@@ -134,7 +134,7 @@ class AppServiceTests(unittest.TestCase):
         restarted = FileLocalTools(self.root, ("writer",), app_runner=self.runner)
         self.assertEqual(restarted.workspace_for("writer").read_artifact(ref.artifact_id), b"id,status\n1,cancelled\n")
         with restarted._storage.transaction() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM applications").fetchone()[0], 0)
 
 

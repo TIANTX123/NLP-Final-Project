@@ -120,7 +120,25 @@ class GitService:
         except sqlite3.Error:
             return CommandResult(None, "", "Git 持久化状态不可用；请核查后恢复。", False)
 
-    def _execute_locked(self, workspace, task, message, paths, deadline):
+    def commit_artifacts(self, workspace, task, selection, message, timeout):
+        """Trusted C adapter entry: freeze owned immutable bytes in the Git lock.
+
+        No mutable staging directory and no change to WorkspaceAccess's Protocol.
+        The model cannot call this method or supply a different workspace identity.
+        """
+        self.runner.validate_timeout(timeout)
+        task, message, paths = self._parse(("git", "-C", "tasks/" + task, "commit", "-m", message,
+                                           "--", *selection))
+        deadline = time.monotonic() + timeout
+        try:
+            with self._lock(workspace.agent_id, task, deadline):
+                return self._execute_locked(workspace, task, message, paths, deadline, selection)
+        except TimeoutError:
+            return CommandResult(None, "", "Git 候选冻结/执行超时，请核查后恢复。", True)
+        except sqlite3.Error:
+            return CommandResult(None, "", "Git 候选冻结/执行结果未确认，请核查后恢复。", False)
+
+    def _execute_locked(self, workspace, task, message, paths, deadline, source_artifacts=None):
         agent = workspace.agent_id
         with self.storage.transaction() as db:
             repo = db.execute("SELECT * FROM git_repositories WHERE agent_id=? AND task_key=?",
@@ -132,7 +150,13 @@ class GitService:
                 files = {}
                 total = 0
                 for path in paths:
-                    content = workspace._read_file(f"tasks/{task}/{path}")
+                    if source_artifacts is None:
+                        content = workspace._read_file(f"tasks/{task}/{path}")
+                    else:
+                        ref, content, _ = self.storage.artifact(db, source_artifacts[path])
+                        if ref.owner_agent_id != workspace.agent_id:
+                            raise AccessDenied("Git 只能提交当前 Agent 拥有的产物。")
+                        workspace._validate_content(content)
                     total += len(content)
                     if total > 8 * 1024 * 1024:
                         raise ValueError("Git 候选文件总量超过 8 MiB。")

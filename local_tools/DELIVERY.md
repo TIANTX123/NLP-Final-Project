@@ -1,16 +1,17 @@
 # C 模块交付与上传前核对
 
 本交付对应 `TIANTX123/NLP-Final-Project` 的 `dev-c` 分支，基于
-`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。本阶段新增持续应用、本机 URL 和持久业务数据
-导出，已完成本地验证，用户已授权检查后上传。上一阶段 Windows 适配仍待原生系统验收。
+`72c5cd57eede6861d18bddb79eb76fcfcad1a2a9`。当前第 4 阶段基于已推送的 `54bea86`，
+新增 C/D Git 接口与授权适配，已完成本地验证。用户随后已明确授权检查后上传到 dev-c。
+本文记录提交前的验证结果，实际发布状态以 Git 提交及远端分支为准。Windows 适配仍待原生系统验收。
 正式 A/B/D 接入、课程正式测试集和真实 GitHub
 运行场景仍需团队验收。
 本文件不是“整个项目已经全部完成”的声明。
 
 ## 需要提交哪些文件
 
-精确清单是 [DELIVERY_FILES.txt](DELIVERY_FILES.txt)，相对原始基线共 **45 个文件**：
-1 个既有文件修改（`local_tools/__init__.py`），44 个新增文件。清单仅包含 C 的
+精确清单是 [DELIVERY_FILES.txt](DELIVERY_FILES.txt)，相对原始基线共 **50 个文件**：
+1 个既有文件修改（`local_tools/__init__.py`），49 个新增文件。清单仅包含 C 的
 改动，不重复列出仓库中原有且未修改的接口文件。所有路径都相对项目根目录。
 
 | 文件组 | 位置与文件 | 用途 |
@@ -19,11 +20,11 @@
 | 文件与持久化（3） | `local_tools/local_service.py`、`sandbox.py`、`storage.py` | 文件工具、私有工作空间、不可变产物、交接、证据与 SQLite 状态 |
 | 独立记忆（1） | `local_tools/memory_service.py` | 按 Agent 学习、保存、检索和读取经验 |
 | Python 执行（3） | `local_tools/docker_runner.py`、`_container_bootstrap.py`、`_process.py` | 真实断网容器运行、测试、明确产物导出及跨平台有界管道 |
-| Git 执行（8） | `local_tools/git_service.py`、`git_runner.py`、`git_remote.py`、`git_publication.py`、`_git_bootstrap.py`、`_git_network.py`、`_git_askpass.py`、`Dockerfile.git` | 离线提交、受限 HTTPS 推送、凭据隔离和结果核查 |
+| Git 执行与适配（10） | `local_tools/git_adapter.py`、`git_contract.py`、`git_service.py`、`git_runner.py`、`git_remote.py`、`git_publication.py`、`_git_bootstrap.py`、`_git_network.py`、`_git_askpass.py`、`Dockerfile.git` | 离线提交、受限 HTTPS 推送、凭据隔离和结果核查 |
 | 持续应用（5） | `local_tools/app_service.py`、`app_runner.py`、`_app_worker.py`、`_file_lock.py`、`Dockerfile.app` | 应用生命周期、本机 URL、持久数据卷、隔离与数据导出 |
-| 使用与交接（7） | `local_tools/README.md`、`INTEGRATION.md`、`GIT_DESIGN.md`、`APPLICATIONS.md`、`DELIVERY.md`、`DELIVERY_FILES.txt`、`TASKS_AND_COMPATIBILITY.md` | 使用说明、A/B/D 接入、应用/数据与 Git 边界、任务与兼容性核对、交付清单 |
+| 使用与交接（8） | `local_tools/README.md`、`INTEGRATION.md`、`GIT_DESIGN.md`、`GIT_ADAPTER.md`、`APPLICATIONS.md`、`DELIVERY.md`、`DELIVERY_FILES.txt`、`TASKS_AND_COMPATIBILITY.md` | 使用说明、A/B/D 接入、应用/数据与 Git 边界、任务与兼容性核对、交付清单 |
 | Windows 宿主适配（2） | `local_tools/_windows_files.py`、`_windows_job.py` | Windows 文件与锁、重解析点防护、CLI 进程树清理；原生验收待完成 |
-| 测试（14） | `tests/test_local_tools.py`、`test_sandbox.py`、`test_docker_integration.py`、`test_memory.py`、`test_c_integration.py`、`test_git_service.py`、`test_git_integration.py`、`test_git_remote.py`、`test_platform_compat.py`、`test_history.py`、`test_apps.py`、`test_app_integration.py`、`app_fixture.py`、`git_https_fixture.py` | 文件/代码/记忆、历史/应用/业务数据、联调、Git 隔离、真实 HTTPS、平台兼容与故障验证 |
+| 测试（16） | `tests/test_local_tools.py`、`test_sandbox.py`、`test_docker_integration.py`、`test_memory.py`、`test_c_integration.py`、`test_git_service.py`、`test_git_adapter.py`、`test_git_adapter_integration.py`、`test_git_integration.py`、`test_git_remote.py`、`test_platform_compat.py`、`test_history.py`、`test_apps.py`、`test_app_integration.py`、`app_fixture.py`、`git_https_fixture.py` | 文件/代码/记忆、历史/应用/业务数据、联调、Git 隔离、真实 HTTPS、平台兼容与故障验证 |
 
 下划线开头的容器驱动与凭据读取文件也必须提交，不能当作临时文件删去。
 `tests/git_https_fixture.py` 是真实 HTTPS 测试所需的辅助文件，也必须一起提交。
@@ -31,21 +32,24 @@
 ## 边界及接口核对
 
 本次没有修改 `contracts.py`、`local_tools/workspace.py`、`local_tools/memory.py`，
-共享数据字段与原 Protocol 签名保持不变。`create_services`、`finalize`、`read_entries`
+共享数据字段与原 Protocol 签名保持不变。`create_services`、`finalize`、`read_entries`、
+`external_tools`、`prepare_approval`、`record_reply`
 是具体实现提供的可信组装辅助入口，接入要求见 [INTEGRATION.md](INTEGRATION.md)。
 
 没有修改 `agents/`、`workflow/`、`external_tools/`、`evaluation/`、`demo/`、主入口或 UI。
-C 不替代 B 作模型决策，不替代 D 定义 Git 工具或评测内容，也不替代 A 认证用户批准。
-`WorkspaceAccess.run_command` 不包含批准记录，A/D 必须绑定并核对具体目标与原 action。
+C 不替代 B 作模型决策、不改 D 的搜索/下载/评测实现、不替代 A 认证真人。新增 C 适配器
+可在原 ExternalTools 槽位替换旧 Git 工具并核对持久批准。底层 run_command 不包含批准记录，
+A 必须路由模型 Git 调用到适配器并接入两个可信授权钩子，详见 GIT_ADAPTER.md。
 
 | 交给谁 | 接入时必须处理的事项 |
 | --- | --- |
 | A | 注入 C 服务；在决策前 recall、终态按 Agent 提交 learn；交付下载/评测前 finalize；记忆界面按所属 Agent 读取；审批固定 URL、ref、完整提交、文件清单和摘要 |
 | B | 按 ToolSpec 调用；使用任务路径和完整 ArtifactRef；显式区分 create/update；对 unknown 先核查，不盲目重试 |
-| D | 通过 WorkspaceAccess 读写/执行；解析 Git JSON；None 映射 unknown；核对批准目标与实际配置；按真实引用取评测证据 |
+| D | 通过 WorkspaceAccess 读写；与 A 组装 C 的 Git 适配器，保留真实状态；按真实引用独立取证评测 |
 
 测试中的 DemoAgents、固定来源、模拟 Git 和 ApprovedGitAdapter 都仅用于指定测试。
-其中 HTTPS 测试的 Git 与服务器是真实执行，模型和 D 接入适配器仍不能当作正式团队实现。
+其中 HTTPS 的 Git 与服务器真实执行。新增测试直接使用 C 的 GitToolsAdapter，开启
+NLP_C_D_BRANCH_TESTS=1 可加载实际 dev-d 验证委托；A/B 钩子测试仍不能代替正式团队接入。
 当前 Git 发布能力是独立任务分支的根快照，不包含修改、合并已有源码分支的通用能力。
 
 ## 依赖、环境与复现
@@ -116,7 +120,22 @@ Windows 原生目录句柄、junction、防替换以及 Docker/Job Object 路径
 
 此结果是 macOS 宿主与 Linux Docker 的模块及测试应用验收，不等于 Windows、正式模型
 生成代码、正式 UI、多用户/公网部署或实时跨应用数据同步已经验收。数据快照导出要求
-显式停止应用；需要继续服务时可再启动。A/B/D 的正式接入以及下一阶段 Git 调用对齐仍待完成。
+显式停止应用；需要继续服务时可再启动。当时 Git 调用对齐列入下一阶段；当前进展见下方第 4 阶段记录。A/B/D 正式接入仍待完成。
+
+2026-11-21 第 4 阶段完整回归：**198 项，193 项通过，5 项 Windows 原生跳过，无失败，
+92.617 秒**。本阶段新增 13 项适配/授权单元测试、3 项真实 Git/HTTPS 测试；三个旧迁移
+断言同步为 schema 6。实际 D 对照使用本地提交 `7cb850342e82c2f24cb467bdef125d2d16089094`。
+已验证旧 D 调用拒绝、适配后选定旧产物发布、批准前零写入、拒绝与参数篡改、重启和并发去重、
+真实推送响应丢失后 unknown/只读核查，以及 Demo A 授权钩子、finalize 与记忆兼容。
+
+完整回归命令在上述三个开关外加 `NLP_C_D_BRANCH_TESTS=1`。适配用法和单独复现见
+[GIT_ADAPTER.md](GIT_ADAPTER.md)。公共协议、其他成员源码和 UI 未修改；正式 A 的身份
+认证、批准界面及钩子尚须接入，正式模型、Windows 和 GitHub 运行时发布未验收。
+本阶段累计清单 50 项、实际变化 18 项（5 新增）；用户已授权检查后上传到 dev-c。
+原 Demo 后端检查通过；累计清单、C 修改范围、公共协议、Python 3.10 语法、UTF-8 和
+文档链接检查通过，Git diff 无空白错误。本阶段完整回归之后仅整理文档，运行代码未变。
+获得上传授权后再次完整复验：198 项，193 项通过、5 项 Windows 原生跳过、无失败，
+90.740 秒；原 Demo 检查再次通过。远端 dev-c 与本地基线 54bea86 一致，无待合并提交。
 
 ## 已做的上传前检查
 
@@ -135,9 +154,8 @@ Windows 原生目录句柄、junction、防替换以及 Docker/Job Object 路径
 本地 `git ls-remote` 查询成功。随后用户授权上传，31 个文件已以 `08e8eca` 推送 dev-c。
 2026-11-21 Windows 阶段已获用户批准，以 `f53921a` 推送 dev-c，上传后核对远端一致。
 第 2 阶段以 `65a7011` 推送 dev-c，上传后核对远端一致。
-第 3 阶段基于该提交先完成本地修复，用户随后已明确授权检查后推送到 dev-c。
-本文件记录提交前的验证结果，实际发布状态以 Git 提交与远端分支为准。
-当前 45 项清单表示 C 的累计交付范围，不表示本阶段要重新新增 45 个文件。
+第 3 阶段以 `54bea86` 推送 dev-c。第 4 阶段先完成本地修改，用户随后已授权检查后上传。
+当前 50 项清单表示 C 的累计交付范围，不表示本阶段要重新新增 50 个文件。
 
 ## 确认后怎样提交和上传
 
