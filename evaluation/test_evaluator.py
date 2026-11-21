@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import (
-    AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Participant,
+    AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Message, Participant,
     TaskRun, TaskUpdate, ToolRecord, ToolRequest, ToolResult,
 )
 from evaluation.mid_test import load_mid_test
@@ -386,6 +386,78 @@ def test_summarize():
     summary = evaluator.summarize(results)
     assert summary.goal_completion_rate == 0.5
     assert abs(summary.subtask_completion_rate - 2 / 3) < 1e-9
+
+
+def make_completed_run(messages=(), artifacts=(), status="completed", error=None):
+    return TaskRun(
+        task_id="t", goal="目标", status=status,
+        assigned_at=datetime(2026, 11, 15, 10, 0, 0),
+        final_output_at=datetime(2026, 11, 15, 10, 0, 5),
+        ended_at=None, human_wait_seconds=0.0, messages=messages, subtasks=(),
+        tool_records=(), artifacts=artifacts, summary="完成", error=error,
+        recalled_memory_ids=(), memory_updates=(), memory_errors=(),
+    )
+
+
+def test_quality_llm_display_only():
+    # 质量检查仅展示：输入为 goal + 用户输入 + 产物全文，结果不参与 goal_passed 与子任务计数。
+    captured = {}
+
+    def judge(goal, user_inputs, artifacts, expected):
+        captured.update(goal=goal, user_inputs=user_inputs, artifacts=artifacts, expected=expected)
+        return False, "质量不达标：缺少来源"
+
+    messages = (
+        Message("m1", "conv", USER_ID, "请把报告写清楚"),
+        Message("m2", "conv", "writer", "好的"),  # 非 user 输入不传给评审
+    )
+    evaluator = RealEvaluator(judge=judge)
+    result = evaluator.evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("ok", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+            Criterion("quality", "质量评估", "goal", "quality_llm", {"focus": "news"}),
+        )),
+        make_completed_run(messages=messages, artifacts=make_artifacts()),
+        read_from({"art-1": "报告正文".encode("utf-8")}),
+    )
+    checks = {check.criterion_id: check.passed for check in result.checks}
+    assert checks == {"ok": True, "quality": False}
+    assert captured["goal"] == "目标"
+    assert captured["user_inputs"] == ["请把报告写清楚"]
+    assert "report.md" in captured["artifacts"] and "报告正文" in captured["artifacts"]
+    assert captured["expected"] == {"focus": "news"}
+    assert result.goal_passed and result.failure_reason is None  # 质量未通过不影响判定
+    assert result.subtasks_passed == 1 and result.subtasks_total == 1  # 不污染分母
+
+
+def test_quality_llm_fail_closed():
+    def broken(goal, user_inputs, artifacts, expected):
+        raise RuntimeError("未配置 DEEPSEEK_API_KEY，无法执行 LLM 质量评估。")
+
+    result = RealEvaluator(judge=broken).evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("ok", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+            Criterion("quality", "质量评估", "goal", "quality_llm", {}),
+        )),
+        make_completed_run(artifacts=make_artifacts()),
+        read_from({}),
+    )
+    assert result.goal_passed  # 机械检查全部通过即通过
+    quality = result.checks[1]
+    assert not quality.passed and "质量评估未完成" in quality.evidence
+
+
+def test_task_completed_rule():
+    result = RealEvaluator().evaluate_case(
+        EvaluationCase("c", "目标", (Criterion("done", "完成", "goal", "task_completed", True),)),
+        make_completed_run(status="completed"), read_from({}),
+    )
+    assert result.goal_passed and result.checks[0].passed
+    result = RealEvaluator().evaluate_case(
+        EvaluationCase("c", "目标", (Criterion("done", "完成", "goal", "task_completed", True),)),
+        make_completed_run(status="partial", error="推送失败"), read_from({}),
+    )
+    assert not result.goal_passed and "任务状态" in result.checks[0].evidence
 
 
 def main():

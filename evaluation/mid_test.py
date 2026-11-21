@@ -24,10 +24,13 @@ DEFAULT_MID_TEST_DIR = Path(r"D:\git\myProjects\NLP\Final Project\Mid_Test")
 ROLE_INIT_NAME = "01_role_initialization.md"
 
 # 质量评估的验收提示类型：按任务目标关键词归类，未命中时归入 general。
+# 四个具名类型对应 NewTask 的四类验收点（预约功能 / 新闻事实来源 /
+# 投资依据风险 / HTML 幻灯片内容与翻页）。
 FOCUS_KEYWORDS = (
     ("software", ("booking", "dashboard", "预约", "看板", "房间")),
     ("news", ("news", "fact-check", "fact check", "新闻")),
-    ("investment", ("investment", "portfolio", "slides", "semiconductor", "投资", "幻灯片")),
+    ("slides", ("slides", "slide", "幻灯片", "presentation")),
+    ("investment", ("investment", "portfolio", "semiconductor", "投资")),
 )
 
 
