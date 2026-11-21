@@ -9,7 +9,8 @@ import streamlit as st
 
 from contracts import HumanReply
 from evaluation.service import Criterion, EvaluationCase
-from workflow.bootstrap import USER, build_runtime, pack_from_dict, role_presets
+from workflow.bootstrap import USER, build_runtime, update_team
+from workflow.intake import message_text, interpret_message
 from workflow.records import save_run, run_json
 from workflow.runtime import FINISHED_TASKS
 
@@ -18,30 +19,78 @@ STATES = {"running": "进行中", "waiting_for_user": "等待用户回复", "com
           "partial": "部分完成", "failed": "失败", "cancelled": "已取消"}
 
 
-def setup_team():
-    st.title("多Agent协作平台")
-    st.caption("配置团队后开始聊天和任务。当前入口使用真实DeepSeek与现有B/C/D实现。")
-    presets = role_presets()
-    selected = st.selectbox("角色预设", range(len(presets)), format_func=lambda i: presets[i]["title"])
-    with st.form("team_setup"):
-        raw = st.text_area("角色配置（可修改编号、名称和角色说明）",
-                           json.dumps(presets[selected], ensure_ascii=False, indent=2), height=430)
-        submitted = st.form_submit_button("创建团队", type="primary")
-    st.caption("密钥从项目根目录.env或agents/.env读取，不需要在页面填写。")
-    if submitted:
-        try:
-            pack = pack_from_dict(json.loads(raw))
-            with st.spinner("组装真实后端…"):
-                runtime = build_runtime(pack)
+def initialize_state():
+    for key, value in {"active_task": None, "chat": "group", "auto_run": False,
+                       "completed": set(), "evaluations": {}, "intake_messages": []}.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def accept_message(payload):
+    """文字和附件统一交给接入助手；任务及角色更新继续使用已有后端。"""
+    text, names = message_text(payload)
+    runtime = st.session_state.get("runtime")
+    if runtime is None:
+        st.session_state.intake_messages.append(("user", text))
+    else:
+        workflow = runtime.workflow
+        chat = st.session_state.chat
+        chat_id = runtime.group_id if chat == "group" else workflow.direct_conversation(USER, chat).conversation_id
+        update = st.session_state.active_task
+        questions = [q for q in (update.pending_requests if update else ())
+                     if q.conversation_id == chat_id and q.kind == "clarification"]
+        if len(questions) == 1:
+            reply(runtime, questions[0], "answer", text)
+            return
+        if chat != "group":
+            workflow.send_message(chat_id, USER, text)
+            workflow.advance_chat(chat_id, USER)
+            return
+        if update and update.status not in FINISHED_TASKS:
+            workflow.send_message(chat_id, USER, text, update.task_id)
+            workflow.send_message(chat_id, runtime.pack.coordinator_id,
+                "已记录补充信息。请处理待回复问题，或继续当前任务。", update.task_id)
+            return
+    intent, pack, task, answer = interpret_message(text, runtime)
+    if intent == "configure":
+        if runtime is None:
+            runtime = build_runtime(pack)
             st.session_state.runtime = runtime
-            st.session_state.active_task = None
-            st.session_state.chat = "group"
-            st.session_state.auto_run = False
-            st.session_state.completed = set()
-            st.session_state.evaluations = {}
+            for role, content in st.session_state.intake_messages:
+                runtime.workflow.send_message(runtime.group_id,
+                    USER if role == "user" else pack.coordinator_id, content)
+            st.session_state.intake_messages = []
+        else:
+            runtime = update_team(runtime, pack)
+            runtime.workflow.send_message(runtime.group_id, USER, text)
+        members = "\n".join(f"- **{r.role}**（{r.agent_id}）：{r.prompt}" for r in pack.roles)
+        runtime.workflow.send_message(runtime.group_id, pack.coordinator_id,
+            "团队已就绪，成员职责如下：\n\n" + members + "\n\n可以直接发送任务或继续调整成员职责。")
+        if task.strip():
+            receive_update(runtime, runtime.workflow.start_task(runtime.group_id, USER, task, pack.coordinator_id))
+            st.session_state.auto_run = True
+    elif runtime is None:
+        st.session_state.intake_messages.append(("assistant", answer or "请说明需要完成的工作及成员职责。"))
+    elif intent == "task":
+        # 已有团队的任务保留用户本次发送的完整原文与附件，避免提取时遗漏约束。
+        receive_update(runtime, runtime.workflow.start_task(runtime.group_id, USER, text, runtime.pack.coordinator_id))
+        st.session_state.auto_run = True
+    else:
+        runtime.workflow.send_message(runtime.group_id, USER, text)
+        runtime.workflow.advance_chat(runtime.group_id, USER)
+
+
+def composer():
+    payload = st.chat_input("发送消息，或添加.md/.txt文件", key="message",
+        accept_file="multiple", file_type=["md", "txt"], max_upload_size=1,
+        disabled=st.session_state.auto_run)
+    if payload is not None:
+        try:
+            with st.spinner("正在处理消息…"):
+                accept_message(payload)
             st.rerun()
-        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as error:
-            st.error(f"创建失败：{error}")
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            st.error(f"本次消息未能处理：{error}。可以修改后重新发送。")
 
 
 def receive_update(runtime, update):
@@ -139,15 +188,15 @@ def show_run(runtime, task_id):
     if run.status in FINISHED_TASKS:
         show_artifacts(runtime, run)
     with st.expander("查看模块执行记录"):
-        st.write("A调度 / B决策：子任务")
+        st.write("子任务")
         st.dataframe([dict(编号=item.subtask_id, 委派者=item.delegator_id, 执行者=item.assignee_id,
             状态=item.status, 目标=item.goal, 结果=item.summary or item.negotiation_note or "")
             for item in run.subtasks], hide_index=True)
-        st.write("C / D：真实工具记录")
+        st.write("工具调用记录")
         for record in run.tool_records:
             st.json(asdict(record.request), expanded=False)
             st.json(asdict(record.result), expanded=False)
-        st.write("C：记忆更新")
+        st.write("记忆更新")
         for update in run.memory_updates:
             st.write(f"{update.agent_id}：{update.summary}")
             for entry in runtime.services.memory.read_entries(update.agent_id, update.changed_memory_ids):
@@ -159,7 +208,7 @@ def show_run(runtime, task_id):
         st.download_button("下载运行记录", run_json(run), file_name=f"{task_id}.json",
                            mime="application/json", key="run-" + task_id)
     if run.status in FINISHED_TASKS:
-        with st.expander("按验收条件检查（D）"):
+        with st.expander("按验收条件检查"):
             st.caption("任务结束状态不等于质量合格。填写明确条件后，才会计算本任务的规则检查结果。")
             with st.form("evaluate-" + task_id):
                 raw = st.text_area("验收条件JSON数组", "[]", key="criteria-" + task_id,
@@ -182,8 +231,15 @@ def show_run(runtime, task_id):
 
 def main():
     st.set_page_config(page_title="多Agent协作平台", layout="wide")
+    initialize_state()
     if "runtime" not in st.session_state:
-        setup_team()
+        st.title("多Agent协作平台")
+        with st.chat_message("assistant"):
+            st.markdown("你好，可以直接发送工作需求或成员职责，也可以上传文本文件。我会据此组织团队并协作处理。")
+        for role, text in st.session_state.intake_messages:
+            with st.chat_message(role):
+                st.markdown(text)
+        composer()
         return
     runtime = st.session_state.runtime
     workflow = runtime.workflow
@@ -217,28 +273,7 @@ def main():
             if columns[1].button("暂停自动推进", disabled=not st.session_state.auto_run):
                 st.session_state.auto_run = False
         pending_requests(runtime, chat_id)
-    mode = st.radio("发送方式", ("开始任务", "普通聊天"), horizontal=True) if chat == "group" else "普通聊天"
-    busy = bool(update and update.status not in FINISHED_TASKS)
-    text = st.chat_input("输入任务或消息", disabled=st.session_state.auto_run)
-    if text:
-        try:
-            questions = [item for item in (update.pending_requests if update else ())
-                         if item.conversation_id == chat_id and item.kind == "clarification"]
-            if len(questions) == 1:
-                reply(runtime, questions[0], "answer", text)
-            elif mode == "开始任务":
-                if busy:
-                    st.warning("请先处理当前任务，或切换为普通聊天。")
-                    return
-                receive_update(runtime, workflow.start_task(chat_id, USER, text, runtime.pack.coordinator_id))
-                st.session_state.auto_run = True
-            else:
-                workflow.send_message(chat_id, USER, text)
-                with st.spinner("Agent正在回复…"):
-                    workflow.advance_chat(chat_id, USER)
-            st.rerun()
-        except (OSError, RuntimeError, ValueError, KeyError) as error:
-            st.error(f"操作失败：{error}")
+    composer()
     if chat == "group":
         for task_id in reversed(tuple(workflow.runs)):
             if workflow.runs[task_id].group_id == runtime.group_id:

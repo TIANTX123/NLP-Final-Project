@@ -4,7 +4,7 @@
 
 **当前状态**：保留v1接口，已整合B/C/D并接入真实DeepSeek与Streamlit。请从[接口约定](Interfaces.md)查看模块之间传什么；运行步骤见[运行说明](RUNNING.md)。
 
-正式入口为`streamlit_app.py`：支持角色配置、群聊与私聊、任务委派、人工回复与授权、真实文件、Docker脚本执行、记忆和规则评估。Git发布及持续运行的生成应用尚未接通；页面会如实展示限制。`demo/`保留旧演示，正式入口不依赖它。
+正式入口为`streamlit_app.py`：支持聊天内上传文件、自动识别角色、群聊与私聊、任务委派、人工回复与授权、真实文件、Docker脚本执行、记忆和规则评估。Git发布及持续运行的生成应用尚未接通；页面会如实展示限制。`demo/`保留旧演示，正式入口不依赖它。
 
 | 位置 | 分工 | 同学 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ AI agents divide work, use tools, ask the user when needed, and learn from their
 
 **Current status** — B/C/D are integrated with real DeepSeek and Streamlit while preserving the v1 interfaces. See the [interface agreement](Interfaces.md) and [running guide](RUNNING.md).
 
-The production entry is `streamlit_app.py`: configurable roles, group/direct chat, delegation, clarification/approval, real files, Docker execution, memory and rule-based evaluation. Git publishing and persistent generated applications remain unavailable. The production entry does not depend on the legacy `demo/`.
+The production entry is `streamlit_app.py`: chat-based role creation, text-file uploads, group/direct chat, delegation, clarification/approval, real files, Docker execution, memory and rule-based evaluation. Git publishing and persistent generated applications remain unavailable. The production entry does not depend on the legacy `demo/`.
 
 | Location | Work | Member |
 | --- | --- | --- |

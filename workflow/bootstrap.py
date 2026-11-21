@@ -1,6 +1,6 @@
 """组装真实B/C/D；保留contracts和各Protocol，不注入任何模拟服务。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import shutil
@@ -110,8 +110,8 @@ def build_runtime(pack: ScenarioPack, root=None):
     evaluator = RealEvaluator(agent_ids=tuple(item.agent_id for item in agents.list_agents()),
                               coordinator_id=pack.coordinator_id)
     capabilities = {"Agent决策": f"真实DeepSeek（{client.model}）", "文件": "真实文件、私有目录与产物快照",
-                    "记忆": "C的真实持久化记忆", "搜索与下载": "D的真实联网工具；依赖网络及来源可用性",
-                    "脚本测试与运行": execution, "Git发布": "未启用：C/D命令约定与发布环境仍待接通",
+                    "记忆": "持久化记忆", "搜索与下载": "联网搜索与下载；依赖网络及来源可用性",
+                    "脚本测试与运行": execution, "Git发布": "未启用：发布流程与环境仍待接通",
                     "持续运行的应用": "未启用：当前脚本工具执行后退出"}
     runtime = Runtime(root, pack, agents, services, workflow, evaluator, conversation.conversation_id, capabilities)
     root.mkdir(parents=True, exist_ok=True)
@@ -119,5 +119,32 @@ def build_runtime(pack: ScenarioPack, root=None):
         "coordinator_id": pack.coordinator_id,
         "roles": [dict(agent_id=item.agent_id, role=item.role, prompt=item.prompt,
                        capabilities=list(item.capabilities)) for item in pack.roles]},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+    return runtime
+
+
+def update_team(runtime, pack):
+    """接收聊天识别出的新角色包；在任务结束后更新团队，保留群聊、产物和记忆。"""
+    if any(run.status not in {"completed", "partial", "failed", "cancelled"}
+           for run in runtime.workflow.runs.values()):
+        raise ValueError("请先完成当前任务，再调整团队成员。")
+    # 旧身份仍供历史记忆展示使用；本轮协作者只来自新pack。
+    old_ids = tuple(runtime.services.local_tools._workspaces)
+    ids = tuple(dict.fromkeys((*old_ids, *(role.agent_id for role in pack.roles))))
+    runner = runtime.services.local_tools._runner
+    services = create_services(runtime.root, ids, runner=runner)
+    workflow = runtime.workflow
+    runtime.agents.load_pack(pack)
+    workflow.directory = {agent.agent_id: agent for agent in runtime.agents.list_agents()}
+    workflow.conversations[runtime.group_id] = replace(workflow.conversations[runtime.group_id],
+        participants=(Participant(USER, "human"), *(Participant(r.agent_id, "agent") for r in pack.roles)))
+    workflow.local, workflow.memory = services.local_tools, services.memory
+    workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external)
+                      for spec in service.list_tools()}
+    runtime.services, runtime.pack = services, pack
+    runtime.evaluator = RealEvaluator(agent_ids=tuple(r.agent_id for r in pack.roles), coordinator_id=pack.coordinator_id)
+    (runtime.root / "team.json").write_text(json.dumps({"title": pack.title,
+        "coordinator_id": pack.coordinator_id, "roles": [dict(agent_id=r.agent_id, role=r.role,
+        prompt=r.prompt, capabilities=list(r.capabilities)) for r in pack.roles]},
         ensure_ascii=False, indent=2), encoding="utf-8")
     return runtime

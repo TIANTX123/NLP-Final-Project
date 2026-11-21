@@ -283,6 +283,8 @@ class RuntimeWorkflow(Workflow):
         self.send_message(conversation_id, step.assignee_id, prompt, step.task_id)
 
     def _call(self, run: RunState, step: Subtask, decision: CallTool) -> None:
+        if decision.name == "share_artifact" and decision.arguments.get("receiver") not in self._agent_ids(run.group_id):
+            raise PermissionError("只能向当前团队成员交接文件。")
         request = ToolRequest(
             step.task_id, step.subtask_id, uuid4().hex, step.assignee_id,
             decision.name, deepcopy(decision.arguments),

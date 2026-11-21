@@ -14,15 +14,17 @@ Set-Location 'D:\HKUST\NLP\Final_proj'
 & 'E:\Anaconda\envs\NLP_Final_Proj\python.exe' -m streamlit run streamlit_app.py --server.address 127.0.0.1
 ```
 
-打开终端提示的本地地址。选择角色预设，可以修改JSON中的角色说明，然后点击“创建团队”。预设角色取自老师中测文件；任务内容由用户自行输入。群聊选“开始任务”执行任意任务，选“普通聊天”交流；私聊用于交流和回答澄清。任务按小批动作自动推进，可以暂停自动推进后点击“继续执行”。暂停不撤销已完成操作。
+打开终端提示的本地地址后直接进入聊天。可粘贴角色说明，或通过聊天框附件按钮一次上传多个.md/.txt文件（单个不超过1MiB）。发送后由真实DeepSeek识别角色并创建团队，聊天中显示成员职责，不需要编辑JSON或选择预设。
 
-Agent提出问题时，进入相应会话回答；授权操作使用“批准/拒绝”。同一团队继续提交Task2，可使用Task1的相关历史和已授权文件。创建新团队会使用不同运行目录。
+只发送角色说明时不会自动开始工作；继续在同一聊天直接发送任务文字或任务文件即可。若首次消息同时包含角色与明确执行要求，会创建团队后继续执行。后续任务、成员职责调整也通过聊天发送，不设Task1/Task2专用按钮。调整角色须先结束当前任务，群聊、文件和历史记忆保持保留。
+
+Agent提出问题时进入相应会话回答；授权操作仍使用“批准/拒绝”。当前任务未结束时的新消息作为补充信息记录，不会同时启动另一任务。若有多个待答问题，请使用相应回复框。所有角色识别均使用真实模型，识别或连接失败会显示错误，可修改后重新发送。
 
 ## 数据怎样传递
 
 | 文件 | 输入和输出 |
 | --- | --- |
-| `streamlit_app.py` | 将角色配置交给组装入口，将用户文字交给Workflow；显示其返回的消息、TaskUpdate、TaskRun和产物 |
+| `streamlit_app.py`、`workflow/intake.py` | 接收文字及附件，使用真实模型识别角色或任务，将角色交给组装入口，将任务交给Workflow；显示其返回的消息、TaskUpdate、TaskRun和产物 |
 | `workflow/bootstrap.py` | 使用B的角色包，组装DeepSeekAgentService、CServices、D工具和评估器，返回runtime |
 | `workflow/engine.py`、`workflow/runtime.py` | 保留原Workflow接口；把上下文交给B，根据返回动作发消息、委派、调用C/D、提问和恢复 |
 | `agents/service.py`、`agents/llm_client.py` | 使用真实DeepSeek返回一次动作；正式运行启用strict，调用/解析连续失败后明确报错 |
@@ -36,7 +38,7 @@ Agent提出问题时，进入相应会话回答；授权操作使用“批准/�
 
 ## 快速验证
 
-选择软件开发角色预设，发送：
+先在聊天中发送角色说明，例如“创建四个成员：lead负责协调；dev负责开发；qa负责测试；release负责交付”，确认聊天显示团队已就绪后，发送：
 
 > 请lead委派dev完成一个小任务：编写Python程序计算1到5的和，编写unittest测试，并使用提供的test_script与run_script工具实际测试和运行。最终交付源代码、测试代码、输入文件和结果文件。所有新文件放在当前任务目录。执行前先向我确认输入是否为5。不要调用Git和网络。
 
@@ -80,7 +82,7 @@ Store `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL` and `DEEPSEEK_MODEL` in the ignore
 
 Start Docker Desktop and ensure `python:3.12-slim` exists (`docker pull python:3.12-slim` if necessary). Script tools are exposed only when Docker and the image are available. There is no host execution fallback.
 
-Run the PowerShell commands in the Chinese startup section above with the configured project Python. Open the displayed localhost URL, choose a teacher role preset, edit role instructions if needed, and create the team. Submit tasks using “开始任务”; “普通聊天” sends conversation messages. Answer clarification requests in the appropriate chat and approve or reject the exact pending action. Automatic progression can be paused between action batches without undoing completed work.
+Run the PowerShell commands in the Chinese startup section above with the configured project Python. Open the displayed localhost URL to enter chat directly. Paste role instructions or attach .md/.txt files in the chat composer and send. Real DeepSeek extracts the roles and the backend creates the team. Then send task text or files in the same chat. Role changes are also submitted through chat after the active task ends, preserving conversation, files and memory. There is no preset configuration page, send-mode selector or Task1/Task2-specific control. Answer clarification requests in the appropriate chat and approve or reject the exact pending action. Automatic progression can be paused between action batches without undoing completed work.
 
 ## Flow and storage
 

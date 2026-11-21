@@ -1,6 +1,7 @@
 """检查正式Streamlit页面与真实A/C接口；测试中替换B决策以保证可重复。"""
 
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 from agents.roles import RoleConfig, ScenarioPack
@@ -13,6 +14,9 @@ from workflow.bootstrap import Runtime
 def main():
     case = RuntimeTests()
     case.setUp()
+    intake = patch("workflow.intake.interpret_message", side_effect=lambda text, runtime=None:
+                   ("task", None, text, ""))
+    intake.start()
     try:
         def decide(context):
             if context.active_subtask is None:
@@ -72,6 +76,7 @@ def main():
         assert any("已收到私聊消息" in item.value for item in app.markdown)
         print("PASS: production UI, private clarification navigation/resume, actual HTML download, inline rejection, same-team tasks and private chat")
     finally:
+        intake.stop()
         case.doCleanups()
 
 
