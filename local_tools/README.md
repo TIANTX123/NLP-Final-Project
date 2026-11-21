@@ -18,8 +18,9 @@
 
 ## 初始化与运行环境
 
-Python 3.10+，当前文件访问实现面向 macOS/Linux 的 POSIX 文件系统，仅使用标准库。
-原生 Windows 暂不支持本实现的目录句柄访问方式，可在 Linux 环境运行。
+Python 3.10+，仅使用标准库。macOS/Linux 保留 POSIX 目录句柄实现；本地新增 Windows
+宿主适配，使用 Win32 目录句柄、重解析点检查、字节范围锁和 Job Object。
+**Windows 适配代码已经加入，尚未在 Windows 实机验收，不能当作已验证的平台支持。**
 传入专用且可信的存储根目录，不要把项目源码目录当成 Agent 工作目录。
 执行脚本另外需要可用的 Docker 服务及预先下载的官方 Python 镜像：
 
@@ -46,6 +47,46 @@ local = FileLocalTools(
 不同租户/项目应使用不同根目录；这里不实现用户登录，也不从模型参数推断用户身份。
 A 必须校验任务参与者、会话权限及 `ToolRequest.agent_id`，再调用 C。
 C 复核文件归属、接收方白名单、路径及参数，但不掌握 A 的完整会话状态。
+
+### Windows 宿主适配与待验收步骤
+
+本阶段目标环境为 Windows 10/11、64 位 Python 3.10+、当前用户专用的本地 NTFS 目录。
+文件与记忆无需 Docker；脚本和 Git 需要 Docker Desktop 的 **Linux 容器**模式及已准备
+好的 Python/Git 镜像，不支持把这些 Linux 镜像当作 Windows 容器运行。
+
+- 包导出按需加载。只导入 `memory.py`、`workspace.py` 不会加载执行后端；宿主 Git 的
+  `fcntl` 只在 POSIX 锁分支导入。Linux 容器里的 `fcntl` 不需要删除。
+- Windows 逐级打开父目录，在文件操作期间禁止删除或改名；检查文件句柄，拒绝所有
+  重解析点（包含 junction）、硬链接和特殊文件。仍保留不可变产物与 Agent 权限校验。
+- Windows Git 锁使用 `msvcrt` 字节范围锁；同一任务跨进程串行，超时不绕过锁。
+- 宿主管道改用有界线程读写，避免 Windows 的 selectors 管道限制；Windows 用 Job
+  Object 清理 Docker CLI 进程树，POSIX 使用进程组。容器仍由 Docker 单独确认清理。
+- 所有平台统一拒绝 Windows 设备保留名、ADS 冒号、尾随点/空格及不兼容字符。
+  工具路径继续使用 `/` 分隔的相对路径；中文 UTF-8 文件名可以使用。
+
+在项目根目录的 PowerShell 运行：
+
+```powershell
+# 包含 5 项必须在 Windows 实际执行的文件/目录安全检查
+py -3 -B -m unittest discover -s tests -p test_platform_compat.py -v
+
+# 先准备镜像；再执行全量检查
+docker pull python:3.12-slim
+docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local_tools
+$env:NLP_C_DOCKER_TESTS = '1'
+$env:NLP_C_GIT_TESTS = '1'
+py -3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+原有全量测试包含符号链接用例，需要 Windows 开发者模式或创建符号链接的权限；新增
+junction 检查不依赖符号链接特权。缺少这些前提时，应保留失败/未验收记录。
+在 macOS/Linux 上那 5 项原生 Windows 用例会明确 skipped，不能把跳过计为验证通过。
+实际 Windows 验收还要确认 Docker、中文路径、并发锁与超时清理；目前不承诺 SMB、
+云同步目录、FAT/exFAT 或 32 位 Python 的行为。
+
+Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)、
+[msvcrt 字节范围锁](https://docs.python.org/3/library/msvcrt.html)、
+[Job Object 进程归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)。
 
 ## 已实现工具
 
@@ -165,7 +206,7 @@ result = local.execute(ToolRequest(
 容器使用 `nlp-c-<随机编号>` 名称和 `nlp.c.sandbox=true` 标签，便于排查。
 
 容器使用默认 seccomp 配置。它是课程项目的进程隔离方案，不承诺抵御内核/容器运行时漏洞。
-当前文件存取仍要求 macOS/Linux；Docker 自身支持更多平台不代表 C 文件服务已移植到 Windows。
+Windows 宿主文件、锁和进程适配见前文；Docker 的跨平台能力不能替代 Windows 实机验收。
 
 ## 产物交接
 

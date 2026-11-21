@@ -41,7 +41,7 @@ class DockerGitRunner:
 
         def inspect():
             return subprocess.run([self.docker, "volume", "inspect", volume],
-                                  capture_output=True, text=True, timeout=10)
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
 
         found = inspect()
         if found.returncode:
@@ -50,7 +50,8 @@ class DockerGitRunner:
             args = [self.docker, "volume", "create"]
             for key, value in labels.items():
                 args.extend(["--label", f"{key}={value}"])
-            created = subprocess.run([*args, volume], capture_output=True, text=True, timeout=10)
+            created = subprocess.run([*args, volume], capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", timeout=10)
             if created.returncode:
                 raise OSError("无法创建 Git 私有卷。")
             found = inspect()
@@ -102,7 +103,7 @@ class DockerGitRunner:
         finally:
             try:
                 removed = subprocess.run([self.docker, "rm", "--force", name],
-                                         capture_output=True, text=True, timeout=10)
+                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise OSError("无法确认 Git 容器已停止；请核查后恢复。") from error
             if removed.returncode and "No such container" not in removed.stderr:

@@ -10,6 +10,9 @@ local_tools/_container_bootstrap.py
 local_tools/_git_askpass.py
 local_tools/_git_bootstrap.py
 local_tools/_git_network.py
+local_tools/_process.py
+local_tools/_windows_files.py
+local_tools/_windows_job.py
 local_tools/docker_runner.py
 local_tools/git_publication.py
 local_tools/git_remote.py
@@ -28,4 +31,5 @@ tests/test_git_remote.py
 tests/test_git_service.py
 tests/test_local_tools.py
 tests/test_memory.py
+tests/test_platform_compat.py
 tests/test_sandbox.py

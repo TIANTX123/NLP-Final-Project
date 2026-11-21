@@ -4,16 +4,13 @@ import base64
 from dataclasses import dataclass, field
 import json
 import math
-import os
 from pathlib import Path
 import re
-import selectors
-import signal
 import subprocess
-import time
 from uuid import uuid4
 
 from local_tools.workspace import CommandResult
+from local_tools._process import communicate_bounded as _communicate_bounded
 
 
 class SandboxUnavailable(OSError):
@@ -25,65 +22,6 @@ class Execution:
     command: CommandResult
     outputs: dict[str, bytes] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
-
-
-def _communicate_bounded(argv, payload, timeout, limit):
-    """Bound Docker CLI output too: compromised child output must not exhaust host RAM."""
-    started = time.monotonic()
-    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True)
-    buffers = {"stdout": bytearray(), "stderr": bytearray()}
-    timed_out = overflow = False
-    remaining = memoryview(payload)
-    try:
-        with selectors.DefaultSelector() as selector:
-            for stream, event, label in ((process.stdin, selectors.EVENT_WRITE, "stdin"),
-                                         (process.stdout, selectors.EVENT_READ, "stdout"),
-                                         (process.stderr, selectors.EVENT_READ, "stderr")):
-                os.set_blocking(stream.fileno(), False)
-                selector.register(stream, event, label)
-            while selector.get_map():
-                if time.monotonic() - started > timeout:
-                    timed_out = True
-                    break
-                for key, _ in selector.select(timeout=0.1):
-                    stream, label = key.fileobj, key.data
-                    if label == "stdin":
-                        try:
-                            written = os.write(stream.fileno(), remaining[:65536]) if remaining else 0
-                            remaining = remaining[written:]
-                        except BrokenPipeError:
-                            remaining = memoryview(b"")
-                        if not remaining:
-                            selector.unregister(stream)
-                            stream.close()
-                    else:
-                        chunk = os.read(stream.fileno(), 65536)
-                        if not chunk:
-                            selector.unregister(stream)
-                            continue
-                        space = limit - len(buffers[label])
-                        buffers[label].extend(chunk[:space])
-                        if len(chunk) > space:
-                            overflow = True
-                            break
-                if overflow:
-                    break
-            if not timed_out and not overflow:
-                try:
-                    process.wait(timeout=max(0.01, timeout - (time.monotonic() - started)))
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-    finally:
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        process.wait()
-        for stream in (process.stdin, process.stdout, process.stderr):
-            stream.close()
-    return process.returncode, bytes(buffers["stdout"]), bytes(buffers["stderr"]), timed_out, overflow
 
 
 class DockerRunner:
@@ -106,7 +44,7 @@ class DockerRunner:
         if self._image_id is None:
             try:
                 result = subprocess.run([self.docker, "image", "inspect", self.image, "--format", "{{.Id}}"],
-                                        capture_output=True, text=True, timeout=10)
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise SandboxUnavailable(f"Docker 不可用：{error}") from error
             if result.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", result.stdout.strip()):
@@ -128,7 +66,7 @@ class DockerRunner:
                                        for path, content in files.items()},
                               "config": config, "outputs": list(output_paths), "timeout": timeout,
                               "log_limit": 65536, "file_limit": max_file_bytes}).encode()
-        bootstrap = Path(__file__).with_name("_container_bootstrap.py").read_text()
+        bootstrap = Path(__file__).with_name("_container_bootstrap.py").read_text(encoding="utf-8")
         argv = [self.docker, "run", "--rm", "--pull=never", "--name", name,
                 "--label", "nlp.c.sandbox=true", "--network=none", "--read-only",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
@@ -149,7 +87,7 @@ class DockerRunner:
             # a failed cleanup leaves an uncertain operation for A to reconcile.
             try:
                 removed = subprocess.run([self.docker, "rm", "--force", name],
-                                         capture_output=True, text=True, timeout=10)
+                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise OSError("无法确认沙箱已停止。") from error
             if removed.returncode and "No such container" not in removed.stderr:

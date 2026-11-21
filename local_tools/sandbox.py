@@ -27,11 +27,16 @@ class AccessDenied(PermissionError):
 def path_parts(path: str) -> tuple[str, ...]:
     if not isinstance(path, str) or not path or len(path) > 1024:
         raise ValueError("需要有效的相对文件路径。")
-    if "\\" in path or ":" in path or any(ord(char) < 32 for char in path):
+    if any(char in path for char in '\\:<>"|?*') or any(ord(char) < 32 for char in path):
         raise AccessDenied("路径含有禁止的字符。")
     parts = tuple(path.split("/"))
     if any(part in {"", ".", ".."} or len(part.encode("utf-8")) > 240 for part in parts):
         raise AccessDenied("仅允许工作空间内的规范相对路径。")
+    reserved = {"con", "prn", "aux", "nul", "conin$", "conout$"}
+    reserved.update(prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³")
+    if any(part.endswith((".", " ")) or part.split(".", 1)[0].rstrip(" ").casefold() in reserved
+           for part in parts):
+        raise AccessDenied("路径含 Windows 保留名称或不明确的尾随字符。")
     if PurePosixPath(path).suffix not in MEDIA_TYPES:
         raise ValueError("支持 .md、.txt 文档及 .py 脚本。")
     return parts
@@ -53,6 +58,10 @@ class FileWorkspace:
         if self._directory.is_symlink():
             raise AccessDenied("工作空间根目录不能是符号链接。")
         self._key = sha256(agent_id.encode("utf-8")).hexdigest()
+        self._windows = None
+        if os.name == "nt":
+            from local_tools._windows_files import WindowsFiles
+            self._windows = WindowsFiles(self._directory, self._key, max_file_bytes)
 
     @contextmanager
     def _parent(self, path: str, create: bool = False):
@@ -101,6 +110,10 @@ class FileWorkspace:
             raise ValueError("文档和脚本必须使用 UTF-8 编码。") from None
 
     def _read_file(self, path: str) -> bytes:
+        if self._windows is not None:
+            content = self._windows.read(path)
+            self._validate_content(content)
+            return content
         with self._parent(path) as (parent, name):
             self._regular(parent, name)
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -116,6 +129,14 @@ class FileWorkspace:
                task_id: str | None = None) -> ArtifactRef:
         path_parts(path)
         self._validate_content(content)
+        if self._windows is not None:
+            self._windows.write(path, content, mode)
+            ref = ArtifactRef(uuid4().hex, self.agent_id, path,
+                              MEDIA_TYPES[PurePosixPath(path).suffix])
+            db.execute("INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)",
+                       (ref.artifact_id, ref.owner_agent_id, ref.name,
+                        ref.media_type, content, task_id))
+            return ref
         with self._parent(path, create=True) as (parent, name):
             try:
                 self._regular(parent, name)
@@ -153,6 +174,9 @@ class FileWorkspace:
         return ref
 
     def _delete(self, path: str) -> None:
+        if self._windows is not None:
+            self._windows.delete(path)
+            return
         with self._parent(path) as (parent, name):
             self._regular(parent, name)
             os.unlink(name, dir_fd=parent)
@@ -197,6 +221,8 @@ class FileWorkspace:
 
     def _snapshot(self) -> dict[str, bytes]:
         """Take a bounded, link-free snapshot; never mount the host workspace."""
+        if self._windows is not None:
+            return self._windows.snapshot()
         files = {}
         size = entries = 0
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

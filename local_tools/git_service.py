@@ -2,7 +2,6 @@
 
 import base64
 from contextlib import contextmanager
-import fcntl
 from hashlib import sha256
 import json
 import os
@@ -47,6 +46,12 @@ class GitService:
     @contextmanager
     def _lock(self, agent, task, deadline):
         name = sha256(_json([agent, task]).encode()).hexdigest() + ".lock"
+        if os.name == "nt":
+            from local_tools._windows_files import task_lock
+            with task_lock(self._locks, name, deadline):
+                yield
+            return
+        import fcntl
         directory = os.open(self._locks, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
