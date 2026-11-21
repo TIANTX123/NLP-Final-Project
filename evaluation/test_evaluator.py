@@ -6,6 +6,7 @@
 """
 
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from contracts import (
     AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Participant,
     TaskRun, TaskUpdate, ToolRecord, ToolRequest, ToolResult,
 )
+from evaluation.mid_test import load_mid_test
 from evaluation.service import (
     AGENT_IDS, COORDINATOR_ID, USER_ID, CaseResult, Criterion, EvaluationCase, RealEvaluator,
 )
@@ -217,6 +219,62 @@ def test_start_failure_preserves_denominator():
     assert result.subtasks_passed == 0 and result.subtasks_total == 1
     assert "任务启动失败" in result.failure_reason
     assert summary.goal_completion_rate == 0.0 and summary.subtask_completion_rate == 0.0
+
+
+def make_fake_mid_test(root, scenarios):
+    """构造与课程 Mid_Test 同构的微型目录：每场景一个角色表 + 两个任务文件。"""
+    for scenario_name, agents, tasks in scenarios:
+        scenario = root / scenario_name
+        scenario.mkdir()
+        role_lines = "\n".join(f"| `{agent}` | Role |" for agent in agents)
+        (scenario / "01_role_initialization.md").write_text(
+            f"# Scenario\n\n| Agent ID | Role |\n|---|---|\n{role_lines}\n", encoding="utf-8",
+        )
+        for number, goal in enumerate(tasks, start=1):
+            (scenario / f"0{number + 1}_task_{number}.md").write_text(
+                f"# Scenario, Task {number}: {goal}\n\n```text\n{goal}\n```\n", encoding="utf-8",
+            )
+
+
+def test_mid_test_loader():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        make_fake_mid_test(root, (
+            ("s_a", ("lead", "dev"), ("Build a room booking system with a dashboard", "Extend it")),
+            ("s_b", ("chief", "writer"), ("Produce a news report", "Fact-check the claim")),
+        ))
+        cases, rosters = load_mid_test(root)
+    assert [case.case_id for case in cases] == ["s_a-task1", "s_a-task2", "s_b-task1", "s_b-task2"]
+    assert rosters["s_a-task1"] == ("lead", "dev") == rosters["s_a-task2"]
+    assert rosters["s_b-task1"] == ("chief", "writer")
+    assert cases[0].goal == "Build a room booking system with a dashboard"
+    assert all(criterion.scope == "goal" for criterion in cases[0].criteria)
+    assert {criterion.rule for criterion in cases[0].criteria} == {"task_completed", "quality_llm"}
+    quality = next(criterion for criterion in cases[0].criteria if criterion.rule == "quality_llm")
+    assert quality.expected["focus"] == "software"
+    quality_news = next(criterion for criterion in cases[2].criteria if criterion.rule == "quality_llm")
+    assert quality_news.expected["focus"] == "news"
+
+
+def test_mid_test_loader_rejects_malformed():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            load_mid_test(Path(tmp) / "missing")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("目录不存在应报错")
+
+        scenario = Path(tmp) / "s"
+        scenario.mkdir()
+        (scenario / "01_role_initialization.md").write_text("no agent table", encoding="utf-8")
+        (scenario / "02_task_1.md").write_text("# T\n\n```text\ngoal\n```\n", encoding="utf-8")
+        try:
+            load_mid_test(Path(tmp))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("缺少 Agent ID 表应报错")
 
 
 def test_artifact_rules():
