@@ -92,7 +92,7 @@ class Runtime:
     capabilities: dict[str, str]
 
 
-def build_runtime(pack: ScenarioPack, root=None):
+def build_runtime(pack: ScenarioPack, root=None, *, persist_team=True):
     """接收页面角色包，组装真实B/C/D并将runtime返回streamlit_app.py。
 
     .env仅由agents/llm_client.py读取；密钥不写入角色配置、群聊或运行记录。
@@ -115,12 +115,14 @@ def build_runtime(pack: ScenarioPack, root=None):
                     "脚本测试与运行": execution, "Git发布": "未启用：发布流程与环境仍待接通",
                     "持续运行的应用": "未启用：当前脚本工具执行后退出"}
     runtime = Runtime(root, pack, agents, services, workflow, evaluator, conversation.conversation_id, capabilities)
+    runtime.display_names = {role.agent_id: role.role for role in pack.roles}
     root.mkdir(parents=True, exist_ok=True)
-    (root / "team.json").write_text(json.dumps({"scenario_id": pack.scenario_id, "title": pack.title,
-        "coordinator_id": pack.coordinator_id,
-        "roles": [dict(agent_id=item.agent_id, role=item.role, prompt=item.prompt,
-                       capabilities=list(item.capabilities)) for item in pack.roles]},
-        ensure_ascii=False, indent=2), encoding="utf-8")
+    if persist_team:
+        (root / "team.json").write_text(json.dumps({"scenario_id": pack.scenario_id, "title": pack.title,
+            "coordinator_id": pack.coordinator_id,
+            "roles": [dict(agent_id=item.agent_id, role=item.role, prompt=item.prompt,
+                           capabilities=list(item.capabilities)) for item in pack.roles]},
+            ensure_ascii=False, indent=2), encoding="utf-8")
     return runtime
 
 
@@ -143,6 +145,7 @@ def update_team(runtime, pack):
     workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external)
                       for spec in service.list_tools()}
     runtime.services, runtime.pack = services, pack
+    runtime.display_names = {**getattr(runtime, "display_names", {}), **{r.agent_id: r.role for r in pack.roles}}
     runtime.evaluator = RealEvaluator(agent_ids=tuple(r.agent_id for r in pack.roles), coordinator_id=pack.coordinator_id)
     (runtime.root / "team.json").write_text(json.dumps({"title": pack.title,
         "coordinator_id": pack.coordinator_id, "roles": [dict(agent_id=r.agent_id, role=r.role,

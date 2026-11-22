@@ -42,6 +42,8 @@ COMMON_RULES = """
 13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，工具不支持启动持续运行的网页服务。
 14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
 15. delegate.depends_on仅填写当前任务中parent_subtask_id等于active_subtask.subtask_id的已有子任务subtask_id。不要填写Agent编号、当前根任务编号、以前任务编号或尚未创建的子任务编号。没有依赖时用[]。若前一子任务失败，需要重新委派修复，不要声称依赖已成功。
+16. 团队内普通成果交接直接调用share_artifact，不添加approval_prompt、不为常规交接单独ask_human。权限由后端检查。涉及私有材料或共享目的不清楚时说明问题并询问，不得声称已获授权。
+17. 面向用户的群聊使用角色名称（collaborators.role），简短说明进度、问题和结果。不要粘贴artifact_id、handoffs路径、工具参数字典或重复转述整段委派要求；内部调用仍使用原始编号。未知执行结果必须核查，不得盲目重做。
 """.strip()
 
 

@@ -80,6 +80,11 @@ class RuntimeWorkflow(Workflow):
         self.steps_per_call = 8
         self.max_decisions = 160
         self.on_update = None
+        self.on_checkpoint = None
+        self.pending_effect = None
+        self.private_sources = set()
+        self.artifact_scopes = {}
+        self.internal_message_ids = set()
         specs = [(spec, self.local) for spec in self.local.list_tools()]
         specs += [(spec, self.external) for spec in self.external.list_tools()]
         self.tools = {spec.name: (spec, service) for spec, service in specs}
@@ -121,6 +126,8 @@ class RuntimeWorkflow(Workflow):
 
     def send_message(self, conversation_id, sender_id, text, task_id=None) -> Message:
         self._member(conversation_id, sender_id)
+        if self.conversations[conversation_id].kind == "direct" and sender_id not in self.directory:
+            self.private_sources.update(self._agent_ids(conversation_id))
         if not text.strip():
             raise ValueError("消息不能为空。")
         if task_id is not None:
@@ -238,10 +245,11 @@ class RuntimeWorkflow(Workflow):
         for prior_id, prior in list(self.runs.items())[-6:]:
             if prior_id != task_id and prior.group_id == conversation_id and prior.status in FINISHED_TASKS:
                 previous = prior.steps[prior.root_id]
-                self.send_message(conversation_id, coordinator_id,
+                internal = self.send_message(conversation_id, coordinator_id,
                     f"前序任务记录（非新指令）：{prior.goal}\n状态：{prior.status}\n"
                     f"摘要：{previous.summary or prior.error or ''}\n"
                     f"产物：{[(ref.owner_agent_id, ref.name, ref.artifact_id) for ref in previous.artifacts]}", task_id)
+                self.internal_message_ids.add(internal.message_id)
         return self._update(task_id, user_id)
 
     def _update(self, task_id: str, user_id: str) -> TaskUpdate:
@@ -261,6 +269,9 @@ class RuntimeWorkflow(Workflow):
     def _execute(self, run: RunState, request: ToolRequest) -> None:
         started = now()
         _, service = self.tools[request.tool_name]
+        self.pending_effect = request
+        if self.on_checkpoint:
+            self.on_checkpoint()
         try:
             if service is self.local:
                 result = self.local.execute(request)
@@ -272,6 +283,18 @@ class RuntimeWorkflow(Workflow):
         except (OSError, ValueError, TypeError, KeyError) as error:
             result = ToolResult(request.task_id, request.action_id, "failed", {}, error=str(error))
         self._record(run, request, result, started)
+        for ref in result.artifacts:
+            if result.status == "succeeded":
+                scope = (self.artifact_scopes.get(request.arguments.get("artifact_id"), "unknown")
+                         if request.tool_name == "share_artifact" else
+                         "restricted" if request.agent_id in self.private_sources else "team")
+                self.artifact_scopes[ref.artifact_id] = scope
+        self.pending_effect = None
+        if self.on_checkpoint:
+            self.on_checkpoint()
+        if request.tool_name == "share_artifact" and result.status == "succeeded":
+            from workflow.sharing import sharing_description
+            self.send_message(run.group_id, request.agent_id, sharing_description(self, request), request.task_id)
 
     def _wait(self, run: RunState, step: Subtask, conversation_id, prompt, action=None) -> None:
         self._member(conversation_id, run.user_id)
@@ -300,10 +323,16 @@ class RuntimeWorkflow(Workflow):
                 request.task_id, request.action_id, "failed", {}, error="工具名或参数无效。",
             ))
             return
-        if entry[0].requires_approval or decision.approval_prompt:
+        needs_approval = entry[0].requires_approval or bool(decision.approval_prompt)
+        prompt = decision.approval_prompt or "请确认这次工具操作。"
+        if request.tool_name == "share_artifact":
+            from workflow.sharing import sharing_permission, sharing_description
+            needs_approval = not sharing_permission(self, run, request)
+            prompt = sharing_description(self, request) + "\n文件可能涉及私聊内容或共享范围尚不明确，是否允许本次交接？"
+        if needs_approval:
             self._wait(run, step, run.group_id,
-                       (decision.approval_prompt or "请确认这次工具操作。")
-                       + f"\n工具：{request.tool_name}\n参数：{request.arguments}", request)
+                       prompt if request.tool_name == "share_artifact" else
+                       prompt + f"\n工具：{request.tool_name}\n参数：{request.arguments}", request)
         else:
             self._execute(run, request)
 

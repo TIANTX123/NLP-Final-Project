@@ -14,6 +14,8 @@ Set-Location 'D:\HKUST\NLP\Final_proj'
 & 'E:\Anaconda\envs\NLP_Final_Proj\python.exe' -m streamlit run streamlit_app.py --server.address 127.0.0.1
 ```
 
+也可以直接使用项目Python运行`run_app.py`，启动器会启动服务并打开浏览器。可用本地环境变量`NLP_PROJECT_PYTHON`指定项目解释器。
+
 打开终端提示的本地地址后直接进入聊天。可粘贴角色说明，或通过聊天框附件按钮一次上传多个.md/.txt文件（单个不超过1MiB）。发送后由真实DeepSeek识别角色并创建团队，聊天中显示成员职责，不需要编辑JSON或选择预设。
 
 只发送角色说明时不会自动开始工作；继续在同一聊天直接发送任务文字或任务文件即可。若首次消息同时包含角色与明确执行要求，会创建团队后继续执行。后续任务、成员职责调整也通过聊天发送，不设Task1/Task2专用按钮。调整角色须先结束当前任务，群聊、文件和历史记忆保持保留。
@@ -34,7 +36,15 @@ Agent提出问题时进入相应会话回答；授权操作仍使用“批准/�
 | `evaluation/service.py` | 根据用户提供的明确criteria检查实际记录和产物，不把结束状态直接当作质量合格 |
 | `workflow/records.py` | 保存不含客户端密钥的TaskRun JSON |
 
-文件与记忆存放在`runs/team-<编号>/`。工作文件按Agent分目录，SQLite保存产物快照及记忆，`tasks/<任务编号>/run.json`保存运行记录。工作流和聊天暂停状态目前保存在页面会话内；刷新或重启后不支持自动恢复任务。磁盘文件、记忆及已保存记录仍保留，但页面目前没有重新载入旧团队的功能。
+文件与记忆存放在`runs/team-<编号>/`。现在会话自动保存到`session.json`，包括群聊、私聊、角色所属团队、任务状态、待答问题、文件引用及交付消息的位置。重新打开后从左侧“保存的会话”选择并打开；默认暂停，不会自动继续执行。代码不会保存模型客户端或环境密钥。
+
+已结束的会话可以继续提交新任务；待答问题保留。已批准但未执行的动作重新确认；执行中断且无法确认结果的动作记为unknown并要求核查，不自动重放。多个页面同时打开同一会话时，后端锁与版本检查拒绝旧页面覆盖或并行推进。
+
+只恢复此版本起保存的完整会话。旧版本只有run.json和部分记录，不能完整还原旧群聊或私聊；原文件仍保留。内层HTML预览继续隔离，不保证localStorage可用，下载后独立运行的应用数据与平台会话保存是两件事。
+
+聊天附件默认折叠。内部前序摘要仍供模型使用，页面仅显示“正在基于上一项成果继续处理”。成果挂在对应交付消息下，下载位于顶部，预览/源码/文件信息分开；相同名称、相同内容的交接副本合并展示，不删除底层快照，不合并不同内容版本。
+
+普通团队成果由后端自动交接，忽略模型多余的approval_prompt。来源未知或发送者接触过私聊输入的成果按保守策略要求逐次确认，副本继承限制；越界或无读取权限直接拒绝。共享范围是后端保守标记，并非完整的语义隐私识别。业务澄清和外部发布授权仍保留；Git目前仍未启用。
 
 ## 快速验证
 
@@ -90,7 +100,7 @@ Run the PowerShell commands in the Chinese startup section above with the config
 
 Windows file operations are implemented in `local_tools/windows_workspace.py`; code still executes in constrained, offline Docker containers. No host workspace is mounted into the code container. Downloads use task-scoped paths. The model client and key are not included in saved run records.
 
-Each team has a separate `runs/team-<id>/` directory containing private agent files, SQLite artifacts/memory, team configuration, and `tasks/<task_id>/run.json`. Workflow/chat state currently lives in the page session; refresh or server restart does not automatically restore tasks. Persistent files and memory remain on disk, but reloading an old team is not yet exposed in the UI.
+Each team has a separate `runs/team-<id>/` directory containing private agent files, SQLite artifacts/memory, team configuration, and `tasks/<task_id>/run.json`. Conversation and workflow snapshots are now saved in session.json. Select a saved conversation in the sidebar after reopening. Restoration is paused; pending approvals are re-confirmed, uncertain interrupted operations become unknown and require reconciliation rather than automatic replay. Revision checks and an OS lock prevent stale pages from overwriting or concurrently advancing the same session. Older run.json-only records cannot reconstruct a full conversation.
 
 ## Verification and limits
 
@@ -98,8 +108,10 @@ The suggested task above asks a developer agent to write, test and execute a sum
 
 D supports explicit `artifact_exists`, `artifact_equals`, `artifact_contains` and `tool_succeeded` criteria. Use complete artifact names. A completed workflow is not automatically a quality pass.
 
-Git publishing, persistent generated web applications, service URLs and automatic task restoration after restart remain unavailable. Code containers have only the Python standard library and no network. Generic testing requires `test_file`; generic execution uses `mode=cli` with input/output arguments. HTML preview/download is supported. Search depends on live sources and may fall back to Wikipedia, which is not comprehensive current-news coverage.
+Git publishing, persistent generated web applications, service URLs remain unavailable. Code containers have only the Python standard library and no network. Generic testing requires `test_file`; generic execution uses `mode=cli` with input/output arguments. HTML preview/download is supported. Search depends on live sources and may fall back to Wikipedia, which is not comprehensive current-news coverage.
 
 The test commands above run module and UI checks. UI tests use a deterministic decision source only within tests while exercising real A/C. `python -X utf8 -m tests.live_runtime_check` explicitly invokes paid real DeepSeek and Docker. `NLP_C_DOCKER_TESTS=1` enables C's real Docker checks. Unsupported POSIX/Git tests are skipped on Windows and are not validated capabilities.
 
 The legacy demo remains under `demo/streamlit_app.py`; production does not import it.
+
+Production UI: compact text attachments, internal context hidden from chat, delivery files anchored to their original messages, top download buttons, and separate preview/source/info tabs. Team-internal ordinary artifact copies are automatically allowed by backend policy; unknown or private-source artifacts require confirmation and invalid recipients remain denied. No semantic privacy guarantee is implied. Use run_app.py for browser startup; NLP_PROJECT_PYTHON can select a local interpreter.

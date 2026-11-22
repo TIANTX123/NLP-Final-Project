@@ -70,10 +70,19 @@ def main():
         assert app.session_state.active_task.status == "partial"
         assert len(workflow.runs) == 2
         assert case.services.local_tools.read_evidence(first, workflow.get_run(first).artifacts[0].artifact_id)
+        blocks = list(app.chat_message)
+        first_delivery = next(i for i, block in enumerate(blocks) if block.get("download_button"))
+        second_request = next(i for i, block in enumerate(blocks)
+                              if any(item.value == "需要授权的任务" for item in block.markdown))
+        assert first_delivery < second_request, "前一任务的交付必须位于后一任务消息之前"
+        assert any(item.label == "预览" for item in app.tabs)
+        assert not any("前序任务记录（非新指令）" in item.value for item in app.markdown)
         # 切换私聊后，普通消息仍通过正式advance_chat。
         next(item for item in app.radio if item.key == "chat").set_value("writer").run(); verify()
         app.chat_input[0].set_value("私聊测试").run(); verify()
         assert any("已收到私聊消息" in item.value for item in app.markdown)
+        app.chat_input[0].set_value("附件：task.md\n---\n# 很大的标题\n正文\n---").run(); verify()
+        assert any(item.label == "📄 task.md" for item in app.expander)
         print("PASS: production UI, private clarification navigation/resume, actual HTML download, inline rejection, same-team tasks and private chat")
     finally:
         intake.stop()

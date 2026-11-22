@@ -293,7 +293,9 @@ class FileLocalTools:
                     raise PermissionError("任务已交付，不能替换已登记的产物集合。")
                 return
             steps = {step.subtask_id: step for step in run.subtasks if step.task_id == run.task_id}
-            participants = {step.assignee_id for step in steps.values()}
+            # 已登记团队成员可接收副本，不要求接收方已被分配独立子任务。
+            # A仍须在执行share_artifact前检查当前群聊成员。
+            participants = set(self._workspaces)
             candidates = {}
             for record in run.tool_records:
                 request, result = record.request, record.result

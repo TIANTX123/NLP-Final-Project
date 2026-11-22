@@ -3,7 +3,9 @@
 from dataclasses import asdict
 from html import escape
 import json
-from pathlib import PurePosixPath
+import re
+import hashlib
+from pathlib import PurePosixPath, Path
 
 import streamlit as st
 
@@ -13,6 +15,7 @@ from workflow.bootstrap import USER, build_runtime, update_team
 from workflow.intake import message_text, interpret_message
 from workflow.records import save_run, run_json
 from workflow.runtime import FINISHED_TASKS
+from workflow.sessions import save_session, load_session, list_sessions, session_guard
 
 
 STATES = {"running": "进行中", "waiting_for_user": "等待用户回复", "completed": "已结束",
@@ -21,7 +24,7 @@ STATES = {"running": "进行中", "waiting_for_user": "等待用户回复", "com
 
 def initialize_state():
     for key, value in {"active_task": None, "chat": "group", "auto_run": False,
-                       "completed": set(), "evaluations": {}, "intake_messages": []}.items():
+                       "completed": set(), "evaluations": {}, "intake_messages": [], "deliveries": {}}.items():
         if key not in st.session_state:
             st.session_state[key] = value
 
@@ -87,7 +90,15 @@ def composer():
     if payload is not None:
         try:
             with st.spinner("正在处理消息…"):
-                accept_message(payload)
+                runtime = st.session_state.get("runtime")
+                if runtime is None:
+                    accept_message(payload)
+                    if "runtime" in st.session_state:
+                        persist(st.session_state.runtime)
+                else:
+                    with session_guard(runtime):
+                        accept_message(payload)
+                        persist(runtime)
             st.rerun()
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             st.error(f"本次消息未能处理：{error}。可以修改后重新发送。")
@@ -101,8 +112,9 @@ def receive_update(runtime, update):
     if update.status in FINISHED_TASKS:
         st.session_state.auto_run = False
         if update.task_id not in st.session_state.completed:
-            runtime.workflow.send_message(runtime.group_id, runtime.pack.coordinator_id,
+            delivery = runtime.workflow.send_message(runtime.group_id, runtime.pack.coordinator_id,
                 f"{STATES[run.status]}：{run.summary or run.error or '请查看执行记录。'}", run.task_id)
+            st.session_state.deliveries[delivery.message_id] = run.task_id
             st.session_state.completed.add(update.task_id)
             save_run(runtime.root, runtime.workflow.get_run(update.task_id))
     elif update.status == "waiting_for_user":
@@ -111,13 +123,16 @@ def receive_update(runtime, update):
 
 def reply(runtime, question, kind, text=None):
     """将用户回复交给workflow/engine.py:submit_reply，再由原Agent继续处理。"""
-    update = runtime.workflow.submit_reply(HumanReply(question.task_id, question.request_id,
-        question.conversation_id, USER, kind, text))
+    with session_guard(runtime):
+        update = runtime.workflow.submit_reply(HumanReply(question.task_id, question.request_id,
+            question.conversation_id, USER, kind, text))
+        persist(runtime)
     if kind != "answer":
         runtime.workflow.send_message(question.conversation_id, USER,
             {"approve": "批准本次操作", "reject": "拒绝本次操作", "cancel": "取消本次询问"}[kind], question.task_id)
     receive_update(runtime, update)
     st.session_state.auto_run = update.status == "running"
+    persist(runtime)
 
 
 def pending_requests(runtime, chat_id):
@@ -133,7 +148,22 @@ def pending_requests(runtime, chat_id):
             st.button("前往待回复会话", key="goto-" + question.request_id,
                       on_click=lambda value=target: st.session_state.update(chat=value))
             continue
-        st.info(question.prompt)
+        if question.kind == "approval":
+            run = runtime.workflow.runs[question.task_id]
+            pending = run.waiting[question.request_id]
+            action = pending.action
+            actor = runtime.workflow.directory[run.steps[question.subtask_id].assignee_id].role
+            if action and action.tool_name != "share_artifact":
+                labels = {"create_file": "创建文件", "update_file": "修改文件", "delete_file": "删除文件",
+                          "git_push": "发布到远端仓库", "run_script": "运行程序", "test_script": "运行测试"}
+                st.info(f"{actor}请求{labels.get(action.tool_name, '执行一项操作')}，请确认。")
+                with st.expander("查看本次操作详情"):
+                    st.text(question.prompt)
+                    st.json(action.arguments)
+            else:
+                st.info(question.prompt)
+        else:
+            st.info(question.prompt)
         if question.kind == "approval":
             columns = st.columns(2)
             for column, label, kind in zip(columns, ("批准", "拒绝"), ("approve", "reject")):
@@ -157,27 +187,76 @@ def pending_requests(runtime, chat_id):
                     st.rerun()
 
 
+def persist(runtime):
+    save_session(runtime, st.session_state.deliveries)
+
+
+def render_text(text, names):
+    if "附件：" in text:
+        chunks = re.split(r"(?m)^附件：([^\n]+)\n---\n", text)
+        if chunks[0].strip():
+            st.markdown(chunks[0])
+        for i in range(1, len(chunks), 2):
+            with st.expander("📄 " + chunks[i], expanded=False):
+                with st.container(height=240):
+                    st.text(chunks[i + 1].rsplit("\n---", 1)[0])
+        return
+    display = text
+    for key, name in names.items():
+        if key != USER:
+            display = re.sub(r"(?<![\w/.-])" + re.escape(key) + r"(?![\w/.-])", lambda _: name, display)
+    if any(token in display for token in ("share_artifact", "artifact_id", "handoffs/", "工具：")):
+        st.markdown("成员更新了交接或执行进展，详情已保留。")
+        with st.expander("查看详细消息"):
+            st.text(display)
+    else:
+        st.markdown(display)
+
+
 def show_artifacts(runtime, run):
+    grouped = {}
     for ref in run.artifacts:
-        with st.expander(f"产物：{ref.owner_agent_id} / {ref.name}"):
-            try:
-                content = runtime.services.local_tools.read_evidence(run.task_id, ref.artifact_id)
-                text = content.decode("utf-8")
-                if ref.media_type == "text/markdown":
-                    st.markdown(text)
-                elif ref.media_type == "text/html":
-                    # 只把可信外壳交给Streamlit；模型HTML位于无same-origin权限的内层iframe。
+        try:
+            content = runtime.services.local_tools.read_evidence(run.task_id, ref.artifact_id)
+            key = (PurePosixPath(ref.name).name, hashlib.sha256(content).hexdigest())
+            if key in grouped:
+                grouped[key][2].append(ref)
+            else:
+                grouped[key] = (ref, content, [ref])
+        except (OSError, ValueError, KeyError) as error:
+            st.error(f"产物读取失败：{error}")
+    counts = {}
+    versions = {}
+    for ref, _, _ in grouped.values():
+        name = PurePosixPath(ref.name).name
+        counts[name] = counts.get(name, 0) + 1
+    for ref, content, copies in grouped.values():
+        name = PurePosixPath(ref.name).name
+        versions[name] = versions.get(name, 0) + 1
+        label = name + (f" · 交付版本{versions[name]}" if counts[name] > 1 else "")
+        with st.expander("文件：" + label):
+            st.download_button("下载文件", content, file_name=PurePosixPath(ref.name).name,
+                mime=ref.media_type, key=f"artifact-{run.task_id}-{ref.artifact_id}")
+            preview, source, info = st.tabs(["预览", "源码", "文件信息"])
+            text = content.decode("utf-8")
+            with preview:
+                if ref.media_type == "text/html":
                     frame = ('<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" '
-                             'style="width:100%;height:460px;border:0" srcdoc="'
-                             + escape(text, quote=True) + '"></iframe>')
+                        'style="width:100%;height:460px;border:0" srcdoc="' + escape(text, quote=True) + '"></iframe>')
                     st.iframe(frame, height=480)
-                    st.code(text, language="html")
                 else:
-                    st.code(text, language="python" if ref.name.endswith(".py") else "text")
-                st.download_button("下载", content, file_name=PurePosixPath(ref.name).name,
-                    mime=ref.media_type, key=f"artifact-{run.task_id}-{ref.artifact_id}")
-            except (OSError, ValueError, KeyError, UnicodeError) as error:
-                st.error(f"产物读取失败：{error}")
+                    with st.container(height=320):
+                        if ref.media_type == "text/markdown":
+                            st.markdown(text)
+                        else:
+                            st.text(text)
+            with source:
+                with st.container(height=320):
+                    st.code(text, language="html" if ref.media_type == "text/html" else "python" if ref.name.endswith(".py") else "text")
+            with info:
+                st.caption(f"{len(content)}字节 · {len(copies)}个相同内容的交付副本")
+                for copy in copies:
+                    st.text(f"{runtime.workflow.directory.get(copy.owner_agent_id).role if copy.owner_agent_id in runtime.workflow.directory else copy.owner_agent_id}：{copy.name}")
 
 
 def show_run(runtime, task_id):
@@ -189,7 +268,7 @@ def show_run(runtime, task_id):
         show_artifacts(runtime, run)
     with st.expander("查看模块执行记录"):
         st.write("子任务")
-        st.dataframe([dict(编号=item.subtask_id, 委派者=item.delegator_id, 执行者=item.assignee_id,
+        st.dataframe([dict(编号=item.subtask_id, 委派者=runtime.workflow.directory[item.delegator_id].role if item.delegator_id in runtime.workflow.directory else "你", 执行者=runtime.workflow.directory[item.assignee_id].role if item.assignee_id in runtime.workflow.directory else item.assignee_id,
             状态=item.status, 目标=item.goal, 结果=item.summary or item.negotiation_note or "")
             for item in run.subtasks], hide_index=True)
         st.write("工具调用记录")
@@ -198,7 +277,7 @@ def show_run(runtime, task_id):
             st.json(asdict(record.result), expanded=False)
         st.write("记忆更新")
         for update in run.memory_updates:
-            st.write(f"{update.agent_id}：{update.summary}")
+            st.write(f"{getattr(runtime, 'display_names', {}).get(update.agent_id, update.agent_id)}：{update.summary}")
             for entry in runtime.services.memory.read_entries(update.agent_id, update.changed_memory_ids):
                 st.caption(entry.lesson)
         for error in run.memory_errors:
@@ -232,18 +311,39 @@ def show_run(runtime, task_id):
 def main():
     st.set_page_config(page_title="多Agent协作平台", layout="wide")
     initialize_state()
+    if st.session_state.get("run_error"):
+        st.error(st.session_state.run_error)
+    with st.sidebar:
+        sessions = list_sessions(Path(__file__).resolve().parent / "runs")
+        if sessions:
+            selected = st.selectbox("保存的会话", range(len(sessions)),
+                format_func=lambda i: sessions[i][1] + " · " + sessions[i][0].name[-8:])
+            if st.button("打开会话"):
+                try:
+                    runtime = load_session(sessions[selected][0])
+                    st.session_state.runtime = runtime
+                    st.session_state.pop("run_error", None)
+                    st.session_state.chat = "group"
+                    st.session_state.auto_run = False
+                    st.session_state.deliveries = runtime.deliveries
+                    st.session_state.completed = {key for key, run in runtime.workflow.runs.items() if run.status in FINISHED_TASKS}
+                    st.session_state.active_task = runtime.workflow._update(next(reversed(runtime.workflow.runs)), USER) if runtime.workflow.runs else None
+                    persist(runtime)
+                    st.rerun()
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
+                    st.error(f"会话打开失败：{error}")
     if "runtime" not in st.session_state:
         st.title("多Agent协作平台")
         with st.chat_message("assistant"):
             st.markdown("你好，可以直接发送工作需求或成员职责，也可以上传文本文件。我会据此组织团队并协作处理。")
         for role, text in st.session_state.intake_messages:
             with st.chat_message(role):
-                st.markdown(text)
+                render_text(text, {})
         composer()
         return
     runtime = st.session_state.runtime
     workflow = runtime.workflow
-    names = {USER: "你", **{item.agent_id: item.role for item in runtime.pack.roles}}
+    names = {**getattr(runtime, "display_names", {}), USER: "你", **{item.agent_id: item.role for item in runtime.pack.roles}}
     with st.sidebar:
         st.header(runtime.pack.title)
         chat = st.radio("会话", ["group", *[item.agent_id for item in runtime.pack.roles]],
@@ -252,7 +352,7 @@ def main():
         with st.expander("当前能力与限制", expanded=False):
             for name, value in runtime.capabilities.items():
                 st.write(f"**{name}**：{value}")
-            st.caption("对话和任务暂停状态保存在当前页面会话中；重启服务后不会自动恢复。文件、记忆和运行记录保存在磁盘。")
+            st.caption("会话自动保存。重新打开后可在左侧选择历史会话；运行中断的操作需要核查，系统不会自动重做。")
         if st.button("新建团队"):
             for key in list(st.session_state):
                 del st.session_state[key]
@@ -260,9 +360,13 @@ def main():
     chat_id = runtime.group_id if chat == "group" else workflow.direct_conversation(USER, chat).conversation_id
     st.title("项目群聊" if chat == "group" else f"与{names[chat]}私聊")
     for message in workflow.read_messages(chat_id, USER):
+        if message.message_id in getattr(workflow, "internal_message_ids", set()) or message.text.startswith("前序任务记录（非新指令）："):
+            continue
         with st.chat_message("user" if message.sender_id == USER else "assistant"):
             st.caption(names.get(message.sender_id, message.sender_id))
-            st.markdown(message.text)
+            render_text(message.text, names)
+            if message.message_id in st.session_state.deliveries:
+                show_run(runtime, st.session_state.deliveries[message.message_id])
     update = st.session_state.active_task
     if update:
         st.write(f"当前任务：{STATES[update.status]}")
@@ -274,26 +378,32 @@ def main():
                 st.session_state.auto_run = False
         pending_requests(runtime, chat_id)
     composer()
-    if chat == "group":
-        for task_id in reversed(tuple(workflow.runs)):
-            if workflow.runs[task_id].group_id == runtime.group_id:
-                show_run(runtime, task_id)
+    if chat == "group" and update and update.status not in FINISHED_TASKS:
+        if any(run.status in FINISHED_TASKS for key, run in workflow.runs.items() if key != update.task_id):
+            st.caption("正在基于上一项成果继续处理")
+        with st.expander("当前执行详情"):
+            show_run(runtime, update.task_id)
     if st.session_state.auto_run and st.session_state.active_task:
         task_id = st.session_state.active_task.task_id
         with st.status("后端正在执行…", expanded=True) as status:
             def progress(run):
                 save_run(runtime.root, run)
+                persist(runtime)
                 if run.tool_records:
                     latest = run.tool_records[-1]
-                    status.update(label=f"{latest.request.agent_id} · {latest.request.tool_name} · {latest.result.status}")
+                    status.update(label=f"{names.get(latest.request.agent_id, latest.request.agent_id)}正在处理 · {dict(succeeded='成功', failed='失败', denied='未批准', unknown='待核查').get(latest.result.status, latest.result.status)}")
             workflow.on_update = progress
             try:
-                receive_update(runtime, workflow.run_until_blocked(task_id, USER))
+                with session_guard(runtime):
+                    workflow.on_checkpoint = lambda: persist(runtime)
+                    receive_update(runtime, workflow.run_until_blocked(task_id, USER))
+                    persist(runtime)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 st.session_state.auto_run = False
-                st.error(f"推进失败：{error}")
+                st.session_state.run_error = f"推进失败：{error}"
             finally:
                 workflow.on_update = None
+                workflow.on_checkpoint = None
         st.rerun()
 
 
