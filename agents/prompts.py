@@ -39,12 +39,93 @@ COMMON_RULES = """
 10. revises_subtask_id 仅当该 id 是当前 active_subtask 的直接子任务、status 为 changes_requested、且 depends_on 与该子任务原 depends_on 完全一致时才能填写；否则新建委派，不要带 revises_subtask_id。
 11. 新文件路径使用tasks/<task_id>/文件名，完整保留工具返回的name和artifact_id。交接文件必须share_artifact；接收方使用返回的handoffs/...路径，不猜文件名。读取正文只能读取owner_agent_id为自己的产物；子任务成果元信息可用于汇总和交付。
 12. 继续前序任务时先读取可见历史产物，修改前复制到当前tasks/<task_id>/下。最终交付只引用本任务产生的成果；若需要交付历史内容，先创建本任务副本。
-13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，工具不支持启动持续运行的网页服务。
+13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，run_script执行后退出；仅当工具表包含start_app时才能启动持续HTTP应用，监听0.0.0.0和环境变量PORT，业务数据写入DATA_DIR。更新代码前先stop_app；同一app_id保留原数据，导出数据前先停止应用。
 14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
 15. delegate.depends_on仅填写当前任务中parent_subtask_id等于active_subtask.subtask_id的已有子任务subtask_id。不要填写Agent编号、当前根任务编号、以前任务编号或尚未创建的子任务编号。没有依赖时用[]。若前一子任务失败，需要重新委派修复，不要声称依赖已成功。
 16. 团队内普通成果交接直接调用share_artifact，不添加approval_prompt、不为常规交接单独ask_human。权限由后端检查。涉及私有材料或共享目的不清楚时说明问题并询问，不得声称已获授权。
+18. 根任务或可交接子任务的Finish.summary说明关键决策和复用位置；续作先按continuity_hints读取自己的历史成果，委派时明确复用内容。
 17. 面向用户的群聊使用角色名称（collaborators.role），简短说明进度、问题和结果。不要粘贴artifact_id、handoffs路径、工具参数字典或重复转述整段委派要求；内部调用仍使用原始编号。未知执行结果必须核查，不得盲目重做。
 """.strip()
+
+# 续作场景关键词：扩大消息窗口并提炼 continuity_hints。
+_CONTINUATION_MARKERS = (
+    "task1",
+    "task 1",
+    "task2",
+    "task 2",
+    "续作",
+    "延续",
+    "扩展",
+    "extend",
+    "dashboard",
+    "看板",
+    "booking record",
+    "预约记录",
+    "取消记录",
+    "成果摘要",
+    "prior task",
+    "previous task",
+    "同一场景",
+    "客户画像",
+    "html",
+    "幻灯片",
+)
+
+_PATHISH_MARKERS = (
+    ".py",
+    ".js",
+    ".ts",
+    ".html",
+    ".md",
+    ".txt",
+    ".json",
+    ".csv",
+    "/",
+    "\\",
+    "path",
+    "artifact",
+    "产物",
+    "workspace",
+    "booking",
+    "data",
+)
+
+
+def looks_like_continuation(*texts: str | None) -> bool:
+    """goal / memories 等文本是否像同一场景续作。"""
+    blob = " ".join(t for t in texts if t).lower()
+    return any(marker in blob for marker in _CONTINUATION_MARKERS)
+
+
+def _memory_is_pathish(lesson: str) -> bool:
+    lowered = lesson.lower()
+    return any(marker in lowered for marker in _PATHISH_MARKERS)
+
+
+def _continuity_hints(context: AgentContext) -> list[dict[str, Any]]:
+    """把含路径/产物线索的 memories 与产物名提到前面，供模型优先关注。"""
+    hints: list[dict[str, Any]] = []
+    for item in context.memories:
+        if _memory_is_pathish(item.lesson) or looks_like_continuation(item.lesson):
+            hints.append(
+                {
+                    "kind": "memory",
+                    "memory_id": item.memory_id,
+                    "source_task_id": item.source_task_id,
+                    "lesson": item.lesson,
+                }
+            )
+    for item in context.artifacts:
+        hints.append(
+            {
+                "kind": "artifact",
+                "artifact_id": item.artifact_id,
+                "name": item.name,
+                "media_type": item.media_type,
+                "owner_agent_id": item.owner_agent_id,
+            }
+        )
+    return hints
 
 
 def _tool_brief(spec: ToolSpec) -> dict[str, Any]:
@@ -59,10 +140,29 @@ def _tool_brief(spec: ToolSpec) -> dict[str, Any]:
 def serialize_context(context: AgentContext) -> dict[str, Any]:
     """把 AgentContext 压成可放入 prompt 的紧凑 JSON 结构。"""
     step = context.active_subtask
+    memory_lessons = tuple(item.lesson for item in context.memories)
+    continuation = looks_like_continuation(
+        context.goal,
+        None if step is None else step.goal,
+        *memory_lessons,
+    )
+    message_window = 40 if continuation else 20
+    # 含路径/产物线索的 memories 排到前面，其余保持相对顺序。
+    ordered_memories = sorted(
+        context.memories,
+        key=lambda item: (
+            0
+            if (_memory_is_pathish(item.lesson) or looks_like_continuation(item.lesson))
+            else 1
+        ),
+    )
+    hints = _continuity_hints(context)
     return {
         "task_id": context.task_id,
         "goal": context.goal,
         "agent_id": context.agent_id,
+        "continuation": continuation,
+        "continuity_hints": hints,
         "active_subtask": None
         if step is None
         else {
@@ -113,7 +213,7 @@ def serialize_context(context: AgentContext) -> dict[str, Any]:
                 "text": msg.text,
                 "task_id": msg.task_id,
             }
-            for msg in context.visible_messages[-20:]
+            for msg in context.visible_messages[-message_window:]
         ],
         "collaborators": [
             {
@@ -187,7 +287,7 @@ def serialize_context(context: AgentContext) -> dict[str, Any]:
                 "source_task_id": item.source_task_id,
                 "lesson": item.lesson,
             }
-            for item in context.memories
+            for item in ordered_memories
         ],
     }
 

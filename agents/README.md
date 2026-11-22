@@ -46,8 +46,10 @@ flowchart LR
   svc --> LLM[DeepSeek]
 ```
 
-**同场景 Task1 → Task2**：同一群聊、同一角色包，再调用一次 `start_task`，换新的 `goal`。  
+**同场景 Task1 → Task2**：同一群聊、同一角色包；Task1 结束后用 `compose_task_outcome_summary(...)` 生成成果摘要，注入 Task2 的 `goal` 前缀或一条 `MemoryEntry.lesson`，再 `start_task` 换新目标。决策规则会要求先 `call_tool` 读取摘要中的代码/数据，再扩展实现。  
 **换场景**：重新 `configure_agents`，再 **新开** `open_conversation`。
+
+**产物格式**：普通文档优先 `.md` / `.txt`；幻灯片或浏览器翻页演示允许 `.html`（`text/html`）。
 
 ---
 
@@ -73,6 +75,7 @@ flowchart LR
 | `configure_agents(roles, *, coordinator_id, ...)` | **唯一推荐的外部定义方式**：传入角色列表 |
 | `DeepSeekAgentService(pack=...)` / `load_pack(pack)` | 用已构造的 `ScenarioPack` 替换当前组 |
 | `get_pack()` | 读取当前包（含 `coordinator_id`） |
+| `compose_task_outcome_summary(...)` | Task1 结束后生成结构化成果摘要（产物、路径、用户偏好）；也可用模块函数同名 API |
 
 类型（[`roles.py`](roles.py)）：
 
@@ -93,7 +96,8 @@ workflow.start_task(conversation_id, user_id, goal, agents.get_pack().coordinato
 | --- | --- |
 | `decision.py` | `AgentService` Protocol |
 | `roles.py` | `RoleConfig` / `ScenarioPack` / `DEFAULT_PACK` |
-| `prompts.py` | 序列化 context、拼 system/user 消息 |
+| `prompts.py` | 序列化 context、拼 system/user 消息（含 HTML / 续作规则） |
+| `outcome_summary.py` | `compose_task_outcome_summary`：Task1→Task2 交接摘要 |
 | `parse.py` | 模型 JSON → `AgentDecision` |
 | `service.py` | `DeepSeekAgentService`：校验、重试、回退、配置口 |
 | `llm_client.py` | DeepSeek 客户端、`FakeLLM`、加载 `agents/.env` |
@@ -162,4 +166,5 @@ python -m agents.smoke_midtest
 1. 建群 = `human + list_agents()`，勿写死三人。  
 2. `start_task` 的 coordinator = `get_pack().coordinator_id`。  
 3. `goal` 由 UI/评测提供，不塞进 B 配置口。  
-4. 换背景：重新 `configure_agents` → 新会话；同背景第二题：同会话、新 `goal`。
+4. 换背景：重新 `configure_agents` → 新会话；同背景第二题：同会话；Task1 结束后调用 `compose_task_outcome_summary`，把摘要写入 Task2 `goal` 前缀或 memory，再 `start_task`。  
+5. 文档类默认 md/txt；需要 HTML 幻灯片时由任务 goal 写明，B 提示词已允许 `.html`（C 侧需能保存/交付 HTML）。
