@@ -1,9 +1,9 @@
 """D的接口：联网搜索、数据获取和Git操作。"""
 
+import ipaddress
 import json
 import os
 import re
-import ipaddress
 import socket
 import urllib.parse
 import urllib.request
@@ -32,22 +32,20 @@ class ExternalTools(Protocol):
 
 
 # ---------------------------------------------------------------------------
-# D 的真实实现。
+# D 的真实实现：只提供 search / download 两个工具。
 #
 # 资源通道约束：execute 内只使用 workspace 的三个通道（read_artifact /
 # write_file / run_command），不直接 open()/subprocess；联网搜索与下载是
 # D 的本职，由本模块直接发起 HTTP 请求。
 #
-# D→C 沙箱命令契约（C 实现 WorkspaceAccess.run_command 时需支持）：
-#   ("git", "add", "-A") 或 ("git", "add", "--", <沙箱内相对路径>)
-#   ("git", "commit", "-m", <message>)
-#   ("git", "rev-parse", "HEAD")
-#   ("git", "push", <target>, <commit_id>)
-# 约定：命令的工作目录是该 Agent 沙箱根目录，且沙箱根已 git init 并预配
-# user.name / user.email（由 C/A 负责初始化）。
+# Git 全部以 C 为准：装配走 CServices.external_tools(RealExternalTools())，
+# 由 C 的 GitToolsAdapter（local_tools/git_adapter.py）包裹 D——适配器接管
+# git_commit/git_push/git_status 及其授权（prepare_approval/record_reply，
+# A 接入），非 Git 工具原样委托 D。unknown 保留、git_status 核查、批准
+# 绑定均由适配器承担；本模块不实现、不声明任何 git_* 工具。
 #
-# 密钥安全：DEEPSEEK_API_KEY 只从环境变量读取，仅用于 Authorization 头，
-# 绝不打印、写日志或拼进错误消息。
+# 密钥安全：DEEPSEEK_API_KEY、SERPAPI_API_KEY 只从环境变量读取，仅用于
+# Authorization 头/请求参数，绝不打印、写日志或拼进错误消息。
 # ---------------------------------------------------------------------------
 
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
@@ -95,6 +93,30 @@ def _post_json(path: str, payload: dict, timeout_seconds: float) -> dict:
     )
     with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def _search_serpapi(query: str, count: int) -> list[dict]:
+    key = os.environ.get("SERPAPI_API_KEY", "")
+    if not key:
+        raise RuntimeError("未配置 SERPAPI_API_KEY。")
+    params = urllib.parse.urlencode({
+        "engine": "google", "q": query[:128], "num": str(count), "api_key": key,
+    })
+    request = urllib.request.Request(
+        f"https://serpapi.com/search.json?{params}", headers={"User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    rows = []
+    for row in payload.get("organic_results") or []:
+        url = str(row.get("link") or "")
+        if url:
+            rows.append({
+                "title": str(row.get("title") or ""),
+                "url": url,
+                "snippet": str(row.get("snippet") or ""),
+            })
+    return rows
 
 
 def _search_deepseek(query: str, count: int) -> list[dict]:
@@ -155,6 +177,8 @@ def _search_wikipedia(query: str, count: int) -> list[dict]:
 
 
 SEARCH_PROVIDERS = (
+    ("serpapi", _search_serpapi),
+    ("deepseek", _search_deepseek),
     ("ddgs", _search_ddgs),
     ("wikipedia", _search_wikipedia),
 )
@@ -176,6 +200,27 @@ def _normalize_name(name: str, ext: str) -> str:
     return clean or "download" + ext
 
 
+def _validate_url(url):
+    try:
+        return _public_url(url)
+    except socket.gaierror as error:
+        raise ValueError("下载地址无法解析。") from error
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向逐跳复检：每一跳的目标都必须是可下载的公网 http(s) 地址。"""
+
+    max_repeats = 4
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _http_get(url: str) -> bytes:
     _public_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -184,6 +229,12 @@ def _http_get(url: str) -> bytes:
     if len(content) > DOWNLOAD_MAX_BYTES:
         raise ValueError("下载内容超过大小上限。")
     return content
+
+
+def _fetch_deepseek(url: str) -> tuple[str, str]:
+    _validate_url(url)
+    payload = _post_json("/v1/tools/fetch", {"url": url[:8192]}, FETCH_TIMEOUT_SECONDS)
+    return str(payload.get("title") or ""), str(payload.get("content") or "")
 
 
 def _public_url(url):
@@ -214,44 +265,30 @@ def _fetch_direct(url):
     return "", content
 
 
-def _fetch_deepseek(url: str) -> tuple[str, str]:
-    payload = _post_json("/v1/tools/fetch", {"url": url[:8192]}, FETCH_TIMEOUT_SECONDS)
-    return str(payload.get("title") or ""), str(payload.get("content") or "")
-
-
 class RealExternalTools:
-    """真实外部工具：DeepSeek Search/Fetch 优先，ddgs、Wikipedia 与直连 GET 兜底，Git 走 run_command。"""
-
-    GIT_TIMEOUTS = {"add": 10.0, "commit": 30.0, "rev_parse": 10.0, "push": 60.0}
+    """真实外部工具：联网搜索与下载；Git 由 C 的 GitToolsAdapter 提供。"""
 
     def __init__(self, search_providers=None, fetcher=None, http_get=None):
         # 注入点仅供自检替换，默认即上面的模块级真实来源。
         self._search_providers = (
-            tuple(search_providers) if search_providers is not None else SEARCH_PROVIDERS
+            tuple(search_providers) if search_providers is not None else tuple((name, provider) for name, provider in SEARCH_PROVIDERS if name in {"ddgs", "wikipedia"} or (name == "serpapi" and os.environ.get("SERPAPI_API_KEY")))
         )
         self._fetcher = fetcher if fetcher is not None else _fetch_direct
         self._http_get = http_get if http_get is not None else _http_get
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return (
-            _tool("search", "真实联网搜索并返回来源：ddgs、Wikipedia依次回退", "query"),
+            _tool("search", "联网搜索并返回可下载来源：SerpAPI优先，DeepSeek、ddgs、Wikipedia依次回退", "query"),
             _tool(
-                "download", "下载公开网页文字写入工作空间，保留来源；失败时可使用backup_url",
+                "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底；仅接受公网 http(s) 地址",
                 "source", optional=("filename", "backup_url"),
             ),
-            _tool(
-                "git_commit", "校验产物可读后在沙箱内git提交，返回提交编号",
-                "artifact_id", "message", optional=("path",),
-            ),
-            _tool("git_push", "把提交推送到远端目标，需要用户授权", "target", "commit_id", approval=True),
         )
 
     def execute(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
         handlers = {
             "search": self._run_search,
             "download": self._run_download,
-            "git_commit": self._run_git_commit,
-            "git_push": self._run_git_push,
         }
         handler = handlers.get(request.tool_name)
         if handler is None:
@@ -288,6 +325,11 @@ class RealExternalTools:
         for label, url in sources:
             if not url:
                 continue
+            try:
+                _validate_url(url)
+            except ValueError as error:
+                attempts.append({"via": "blocked", "url": url, "error": str(error)})
+                continue
             name = str(request.arguments.get("filename") or "") or _filename_from_url(url)
             try:
                 title, markdown = self._fetcher(url)
@@ -295,12 +337,12 @@ class RealExternalTools:
                     content = markdown.encode("utf-8")
                     ref = workspace.write_file(_normalize_name(name, ".md"), content)
                     return _succeeded(
-                        request, ref, via="web_text", source=url, title=title,
+                        request, ref, via="deepseek_fetch", source=url, title=title,
                         bytes=len(content), attempts=attempts,
                     )
-                attempts.append({"via": "web_text", "url": url, "error": "无可用内容"})
+                attempts.append({"via": "deepseek_fetch", "url": url, "error": "无可用内容"})
             except Exception as error:  # Fetch 失败转直连兜底
-                attempts.append({"via": "web_text", "url": url, "error": str(error)})
+                attempts.append({"via": "deepseek_fetch", "url": url, "error": str(error)})
             try:
                 content = self._http_get(url)
                 ref = workspace.write_file(_normalize_name(name, ".txt"), content)
@@ -312,54 +354,3 @@ class RealExternalTools:
                 attempts.append({"via": "direct_get", "url": url, "error": str(error)})
         detail = "；".join(f"{row['via']} {row['url']}: {row['error']}" for row in attempts)
         return _failed(request, detail or "缺少下载来源。", attempts=attempts)
-
-    def _run_git_commit(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
-        artifact_id = str(request.arguments.get("artifact_id") or "")
-        message = str(request.arguments.get("message") or "").strip()
-        if not artifact_id:
-            return _failed(request, "缺少产物编号。")
-        if not message:
-            return _failed(request, "提交信息不能为空。")
-        try:
-            # 权限与存在性校验，时序对齐 demo：先读产物，再提交。
-            workspace.read_artifact(artifact_id)
-        except (KeyError, OSError, PermissionError, ValueError) as error:
-            return _failed(request, f"产物不可读：{error}")
-        path = str(request.arguments.get("path") or "").strip()
-        add_argv = ("git", "add", "--", path) if path else ("git", "add", "-A")
-        steps = (
-            (add_argv, self.GIT_TIMEOUTS["add"]),
-            (("git", "commit", "-m", message), self.GIT_TIMEOUTS["commit"]),
-            (("git", "rev-parse", "HEAD"), self.GIT_TIMEOUTS["rev_parse"]),
-        )
-        for argv, timeout_seconds in steps:
-            command_result = workspace.run_command(argv, timeout_seconds)
-            if command_result.timed_out:
-                return _failed(request, f"命令超时：{' '.join(argv)}")
-            if command_result.exit_code != 0:
-                return _failed(
-                    request,
-                    command_result.stderr or command_result.stdout or f"命令失败：{' '.join(argv)}",
-                )
-        # 最后一步是 rev-parse，其 stdout 即提交编号。
-        return _succeeded(request, commit_id=command_result.stdout.strip())
-
-    def _run_git_push(self, request: ToolRequest, workspace: WorkspaceAccess) -> ToolResult:
-        target = str(request.arguments.get("target") or "").strip()
-        commit_id = str(request.arguments.get("commit_id") or "").strip()
-        if not target or not commit_id:
-            return _failed(request, "缺少推送目标或提交编号。")
-        command_result = workspace.run_command(
-            ("git", "push", target, commit_id), self.GIT_TIMEOUTS["push"],
-        )
-        if command_result.timed_out:
-            return _failed(request, "命令超时：git push")
-        if command_result.exit_code != 0:
-            return _failed(
-                request,
-                command_result.stderr or command_result.stdout or "git push 失败。",
-            )
-        return _succeeded(
-            request, remote=target, commit_id=commit_id, confirmed=True,
-            output=command_result.stdout.strip(),
-        )

@@ -2,14 +2,14 @@
 
 > **具体实现类为 `RealEvaluator`**——本目录的 `Evaluator` 只是 `typing.Protocol` 接口本体（方法体为 `...`）。评测入口（`main.py`、`streamlit_app.py`、课程评测）必须传入 `evaluation/service.py:RealEvaluator()` 的**实例**；误传 Protocol 类本身，运行期只会得到空方法。契约文档以接口名指称，未写明具体类名，装配时认准 `RealEvaluator`。
 
-职责：运行证据核验与批量指标。五个 dataclass（`Criterion` / `EvaluationCase` / `CheckResult` / `CaseResult` / `EvaluationSummary`）属于契约，不要改动。
+职责：运行证据核验与批量指标。五个 dataclass（`Criterion` / `EvaluationCase` / `CheckResult` / `CaseResult` / `EvaluationSummary`）属于契约，不要改动；判定词表只增不改。
 
 ## 三个方法
 
 | 方法 | 职责 |
 | --- | --- |
-| `run_suite(cases, workflow, read_evidence, answer_request)` | 打开群聊（参与者常量见下文）→ 每条用例 `start_task` → 循环 `run_until_blocked`（上限 20 轮），pending 的 `HumanRequest` 逐个经 `answer_request` 答复并 `submit_reply` → `get_run` → `evaluate_case`；单条用例异常被隔离为失败的 `CaseResult`，不拖垮整个套件 |
-| `evaluate_case(case, run, read_evidence)` | 按 `criteria` 的规则核验工具记录与产物（经 `read_evidence` 读取实际文件），生成 `checks` 与各项指标 |
+| `run_suite(cases, workflow, read_evidence, answer_request, *, rosters=None)` | 按名单取参与者并分组开群：名单相同的相邻用例复用同一群聊（同场景 Task1→Task2 同群续作），名单变化即开新群 → 每条用例 `start_task`（协调者 = 名单第一个 agent）→ 循环 `run_until_blocked`（上限 20 轮），pending 的 `HumanRequest` 逐个经 `answer_request` 答复并 `submit_reply` → `get_run` → `evaluate_case`；单条用例异常被隔离为失败的 `CaseResult`（子任务总数按 `case.criteria` 保留、全部计为未完成，不丢分母），不拖垮整个套件 |
+| `evaluate_case(case, run, read_evidence)` | 按 `criteria` 的规则核验工具记录与产物（经 `read_evidence` 读取实际文件），生成 `checks` 与各项指标；机械规则判定完成，质量规则仅展示 |
 | `summarize(results)` | 汇总目标/子任务完成率；分母为 0 时对应值为 `None` |
 
 ## 判定规则词表
@@ -17,11 +17,15 @@
 | 规则 | `expected` 形状 | 判定 |
 | --- | --- | --- |
 | `tool_succeeded` | 工具名字符串 | `run.tool_records` 中该工具任一记录 `status == "succeeded"` |
+| `task_completed` | 不使用 | `run.status == "completed"`（开放任务的机械完成判定） |
 | `artifact_equals` | `{"name": ..., "text": ...}` | 产物经 `read_evidence` 读取、UTF-8 解码后与 `text` 完全一致 |
 | `artifact_contains` | `{"name": ..., "text": ...}` | 产物文本包含 `text` |
 | `artifact_exists` | `{"name": ...}` 或名字符串 | `run.artifacts` 中存在同名产物 |
+| `quality_llm` | `{"title": ..., "focus": ...}`（focus：software / news / investment / slides / general） | **仅展示，不参与 `goal_passed` 与子任务计数**。输入 = goal + 用户输入（`run.messages` 中 user 的消息）+ 产物全文（经 `read_evidence` 读取），DeepSeek 独立评估，输出 JSON 判定与证据；`focus` 决定验收重点提示（对应四类验收点：预约功能 / 新闻事实来源 / 投资依据风险 / HTML 幻灯片内容与翻页）。评估失败 fail-closed（该检查记未通过、附原因），机械判定不受影响 |
 
-未知规则抛 `ValueError("未知判定规则：…")`，在 `run_suite` 中被隔离为该用例失败。`Criterion` 构造示例：
+词表只增不改：新增规则不影响现有机械规则，课程发布的封闭测试集零改动可跑。质量评审可注入：`RealEvaluator(judge=...)` 替换评审函数供离线自检。
+
+`Criterion` 构造示例：
 
 ```python
 Criterion("report", "摘要内容正确", "report", "artifact_equals",
@@ -30,27 +34,42 @@ Criterion("report", "摘要内容正确", "report", "artifact_equals",
 
 ## 指标口径
 
-- `goal_passed` = 存在检查项 ∧ `run.status == "completed"` ∧ 全部检查通过（`partial` 不算通过）。
+- `goal_passed` = 存在机械检查项 ∧ `run.status == "completed"` ∧ 机械检查全部通过（`partial` 不算通过；质量检查不参与）。
 - `elapsed_seconds` = `run.final_output_at - run.assigned_at`；缺最终输出时为 `None` 并写 `failure_reason`。
 - `human_wait_seconds` 原样透传（由工作流在 `submit_reply` 时累计）。
-- 子任务维度：`scope != "goal"` 的检查项按 `scope` 分组，组内全部通过才计 1，`subtasks_total` 为不同 `scope` 数。
-- 以上口径与 `demo/evaluate.py:DemoEvaluator` 一致。
+- 子任务维度：机械规则中 `scope != "goal"` 的检查项按 `scope` 分组，组内全部通过才计 1，`subtasks_total` 为不同 `scope` 数；质量规则不进分组。
+- 启动/单例失败：`subtasks_total` 按 `case.criteria` 保留、`subtasks_passed = 0`（不丢分母）。
+- 完成判定口径与 `demo/evaluate.py:DemoEvaluator` 一致（demo 无质量规则）。
 
-## 参与者约定
+## 参与者名单与分组
+
+`run_suite` 为每条用例取名单，回退链：`rosters` 显式参数（键为 case_id，值为该用例所属群的 agent 名单）→ `workflow.agents.list_agents()`（B 的名单服务）→ 旧三角色兜底：
 
 ```python
 USER_ID = "user"
-COORDINATOR_ID = "coordinator"
-AGENT_IDS = ("coordinator", "researcher", "writer")
+AGENT_IDS = ("coordinator", "researcher", "writer")  # 兜底名单，对齐 demo/scenarios.py
 ```
 
-评测入口装配 workflow 时，用户 id 与各 agent id 必须与此一致，`run_suite` 才能正确开群聊并调度。课程发布的封闭测试集按本模块当前形态零改动可跑（预期值与判定规则留在本模块）。
+协调者取名单第一个 agent。名单相同的相邻用例复用同一群聊（同场景 Task1→Task2 同群续作）；名单变化即开新群。评测入口装配 workflow 时，用户 id 与各 agent id 必须与名单一致，`run_suite` 才能正确开群聊并调度。
+
+## Mid_Test 场景装载器
+
+`evaluation/mid_test.py:load_mid_test(directory)` 把课程发布的多场景 md（`scenario_*/01_role_initialization.md` 的 Agent ID 表 + `0N_task_N.md` 的 ```text 围栏块）装为 `(cases, rosters)`：每条任务一个用例（`task_completed` 机械完成 + `quality_llm` 质量展示），`focus` 按任务目标关键词归类验收提示；`rosters` 供 `run_suite(rosters=...)` 实现同群续作与分群。机制通用化，不绑定具体场景数量与命名；测试集目录由调用方/验证显式传入，不写入代码。
+
+```python
+from evaluation.mid_test import load_mid_test
+from evaluation.service import RealEvaluator
+
+cases, rosters = load_mid_test(mid_test_dir)  # 目录由调用方传入，本机路径不进代码
+summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
+```
 
 ## 环境说明（复现环境）
 
 > 作者开发机的环境（conda 环境名、密钥注入方式、shell 配置、本地路径等）均为本机专属，不在此记录、也不构成复现前提；请完全按本节从零搭建。
 
-- 纯离线、纯标准库：不需要 DeepSeek key，不需要 `streamlit`、`ddgs`，**无任何第三方依赖**。
+- 纯标准库实现，**无任何第三方依赖**。
+- 机械规则完全离线。质量规则 `quality_llm` 需 DeepSeek key：`export DEEPSEEK_API_KEY=<你的key>`；未配置时该检查 fail-closed（记未通过、附原因），机械判定与整体推进不受影响。key 只从环境变量读取，绝不提交仓库或打印明文。
 - Python **3.10**（实测 `3.10.22`；代码使用 PEP 604 类型语法，最低 3.10）。
 - 运行命令：`conda run -n <你的环境名> python -m evaluation.test_evaluator`；不用 conda 时，任意 Python 3.10 环境直接 `python -m evaluation.test_evaluator` 等价。
 - 自检通过的版本组合：Python `3.10.22`（2026-11-15）。
@@ -59,7 +78,7 @@ AGENT_IDS = ("coordinator", "researcher", "writer")
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | 离线 | 8 项：参与者约定、审批答复时序、四种判定规则、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离 |
+| `python -m evaluation.test_evaluator` | 离线 | 16 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径） |
 
 兼容 pytest 收集。
 
@@ -69,14 +88,14 @@ AGENT_IDS = ("coordinator", "researcher", "writer")
 
 > **The concrete class is `RealEvaluator`** — `Evaluator` in this directory is only a `typing.Protocol` interface (method bodies are `...`). Evaluation entries (`main.py`, `streamlit_app.py`, the course grader) must pass an **instance of `evaluation/service.py:RealEvaluator()`**; passing the Protocol class itself yields empty `...` methods at runtime. The contract docs refer to interface names only — wire up `RealEvaluator`.
 
-Scope: run-evidence verification and batch metrics. The five dataclasses (`Criterion` / `EvaluationCase` / `CheckResult` / `CaseResult` / `EvaluationSummary`) are contracts — do not modify them.
+Scope: run-evidence verification and batch metrics. The five dataclasses (`Criterion` / `EvaluationCase` / `CheckResult` / `CaseResult` / `EvaluationSummary`) are contracts — do not modify them; the rule vocabulary only grows.
 
 ## The three methods
 
 | Method | Responsibility |
 | --- | --- |
-| `run_suite(cases, workflow, read_evidence, answer_request)` | Opens a group chat (participant constants below) → per case `start_task` → loops `run_until_blocked` (cap 20 rounds), answering each pending `HumanRequest` via `answer_request` and `submit_reply` → `get_run` → `evaluate_case`; an exception in one case is isolated into a failed `CaseResult` without breaking the suite |
-| `evaluate_case(case, run, read_evidence)` | Verifies tool records and artifacts against the `criteria` rules (reading real files via `read_evidence`), producing `checks` and the metrics |
+| `run_suite(cases, workflow, read_evidence, answer_request, *, rosters=None)` | Resolves each case's roster and opens conversations grouped by roster: adjacent cases with the same roster reuse one conversation (same-scenario Task1→Task2 continuation); a roster change opens a new group → per case `start_task` (coordinator = first agent of the roster) → loops `run_until_blocked` (cap 20 rounds), answering each pending `HumanRequest` via `answer_request` and `submit_reply` → `get_run` → `evaluate_case`; an exception in one case is isolated into a failed `CaseResult` (the subtask total from `case.criteria` is preserved and all counted incomplete — no lost denominator) without breaking the suite |
+| `evaluate_case(case, run, read_evidence)` | Verifies tool records and artifacts against the `criteria` rules (reading real files via `read_evidence`), producing `checks` and the metrics; mechanical rules decide completion, quality rules are display-only |
 | `summarize(results)` | Aggregates goal/subtask completion rates; a rate is `None` when its denominator is zero |
 
 ## Rule vocabulary
@@ -84,40 +103,59 @@ Scope: run-evidence verification and batch metrics. The five dataclasses (`Crite
 | Rule | `expected` shape | Verdict |
 | --- | --- | --- |
 | `tool_succeeded` | tool-name string | any `run.tool_records` row for that tool has `status == "succeeded"` |
+| `task_completed` | unused | `run.status == "completed"` (mechanical completion for open tasks) |
 | `artifact_equals` | `{"name": ..., "text": ...}` | artifact read via `read_evidence`, UTF-8 decoded, exactly equals `text` |
 | `artifact_contains` | `{"name": ..., "text": ...}` | artifact text contains `text` |
 | `artifact_exists` | `{"name": ...}` or a name string | `run.artifacts` contains an artifact with that name |
+| `quality_llm` | `{"title": ..., "focus": ...}` (focus: software / news / investment / slides / general) | **Display-only: excluded from `goal_passed` and subtask counting.** Input = goal + user inputs (user messages in `run.messages`) + full artifact texts (via `read_evidence`); judged independently by DeepSeek, returning a JSON verdict with evidence. `focus` selects the acceptance-point hint (four agreed points: booking function / news facts & sources / investment rationale & risks / HTML slide content & pagination). Evaluation failures fail closed (the check records failed with a reason); mechanical verdicts are unaffected |
 
-An unknown rule raises `ValueError("未知判定规则：…")`, which `run_suite` isolates as a failed case. `Criterion` example:
+The vocabulary only grows: new rules do not change the existing mechanical ones, and the course's closed test set runs unmodified. Quality judging is injectable: `RealEvaluator(judge=...)` replaces the judge for offline self-checks.
+
+`Criterion` example:
 
 ```python
-Criterion("report", "摘要内容正确", "report", "artifact_equals",
-          {"name": "report.md", "text": "# 摘要\n…"})
+Criterion("report", "Summary content correct", "report", "artifact_equals",
+          {"name": "report.md", "text": "# Summary\n…"})
 ```
 
 ## Metric definitions
 
-- `goal_passed` = checks exist ∧ `run.status == "completed"` ∧ all checks passed (`partial` does not count).
+- `goal_passed` = at least one mechanical check ∧ `run.status == "completed"` ∧ all mechanical checks passed (`partial` does not count; quality checks are excluded).
 - `elapsed_seconds` = `run.final_output_at - run.assigned_at`; `None` when the final output is missing, with `failure_reason` recorded.
 - `human_wait_seconds` is passed through verbatim (accumulated by the workflow on `submit_reply`).
-- Subtask dimension: checks with `scope != "goal"` are grouped by `scope`; a group counts 1 only if all its checks pass; `subtasks_total` is the number of distinct scopes.
-- These definitions match `demo/evaluate.py:DemoEvaluator`.
+- Subtask dimension: mechanical checks with `scope != "goal"` are grouped by `scope`; a group counts 1 only if all its checks pass; `subtasks_total` is the number of distinct scopes. Quality rules never enter the grouping.
+- Start/single-case failures: `subtasks_total` is preserved from `case.criteria` with `subtasks_passed = 0` (no lost denominator).
+- These completion definitions match `demo/evaluate.py:DemoEvaluator` (the demo has no quality rules).
 
-## Participant conventions
+## Rosters and grouping
+
+`run_suite` resolves each case's roster via the fallback chain: explicit `rosters` argument (keyed by case_id, value = the agent roster of the case's conversation) → `workflow.agents.list_agents()` (B's roster service) → the legacy triple as last resort:
 
 ```python
 USER_ID = "user"
-COORDINATOR_ID = "coordinator"
-AGENT_IDS = ("coordinator", "researcher", "writer")
+AGENT_IDS = ("coordinator", "researcher", "writer")  # fallback roster, aligned with demo/scenarios.py
 ```
 
-When assembling the workflow, the evaluation entry must use the same user id and agent ids, so `run_suite` can open the group chat and dispatch correctly. The course's closed test set runs against this module unmodified (expected values and rules live in this module).
+The coordinator is the first agent of the roster. Adjacent cases with the same roster share one conversation (same-scenario Task1→Task2 continuation); a roster change opens a new conversation. The evaluation entry must assemble the workflow with the same user id and agent ids as the roster, so `run_suite` can open chats and dispatch correctly.
+
+## Mid_Test scenario loader
+
+`evaluation/mid_test.py:load_mid_test(directory)` loads the course's multi-scenario markdown (the Agent ID table in `scenario_*/01_role_initialization.md` plus the ```text fenced goal in `0N_task_N.md`) into `(cases, rosters)`: one case per task (`task_completed` mechanical completion + `quality_llm` display-only quality), with `focus` classified from the task goal keywords; `rosters` feeds `run_suite(rosters=...)` for same-group continuation and grouping. The mechanism is generic — not bound to specific scenario counts or names; the test-set directory is passed in explicitly by the caller/verification step, never hard-coded.
+
+```python
+from evaluation.mid_test import load_mid_test
+from evaluation.service import RealEvaluator
+
+cases, rosters = load_mid_test(mid_test_dir)  # directory supplied by the caller; no machine paths in code
+summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
+```
 
 ## Environment (reproduction)
 
 > The author's development machine setup (conda env name, key injection method, shell config, local paths) is machine-specific and intentionally not documented here; it is not a prerequisite for reproduction. Build from scratch exactly as described in this section.
 
-- Fully offline, standard library only: no DeepSeek key, no `streamlit`, no `ddgs` — **zero third-party dependencies**.
+- Standard library only — **zero third-party dependencies**.
+- Mechanical rules are fully offline. The `quality_llm` rule needs a DeepSeek key: `export DEEPSEEK_API_KEY=<your key>`; without it that check fails closed (recorded failed with a reason) while mechanical verdicts and case progression are unaffected. Keys are only read from the environment, never committed or printed.
 - Python **3.10** (verified on `3.10.22`; the code uses PEP 604 type syntax, so 3.10 is the floor).
 - Command: `conda run -n <your env name> python -m evaluation.test_evaluator`; without conda, any Python 3.10 environment is equivalent via plain `python -m evaluation.test_evaluator`.
 - Verified version combination: Python `3.10.22` (2026-11-15).
@@ -126,6 +164,6 @@ When assembling the workflow, the evaluation entry must use the same user id and
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | offline | 8 checks: participant conventions, approval reply sequencing, the four rules, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation |
+| `python -m evaluation.test_evaluator` | offline | 16 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path) |
 
 Collectable by pytest.

@@ -324,5 +324,3 @@ class FileWorkspace:
         with self._parent(sentinel, create=not prefix) as (directory, _):
             visit(directory, prefix + "/" if prefix else "")
         return files
-
-

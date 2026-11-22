@@ -6,15 +6,17 @@
 """
 
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts import (
-    ArtifactRef, Conversation, HumanReply, HumanRequest, Participant,
+    AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Message, Participant,
     TaskRun, TaskUpdate, ToolRecord, ToolRequest, ToolResult,
 )
+from evaluation.mid_test import load_mid_test
 from evaluation.service import (
     AGENT_IDS, COORDINATOR_ID, USER_ID, CaseResult, Criterion, EvaluationCase, RealEvaluator,
 )
@@ -24,9 +26,13 @@ class FakeWorkflow:
     """最小假工作流：每条用例一轮 run_until_blocked，可选先挂起一次审批。"""
 
     def __init__(self, pending_first=False, tool_records=(), artifacts=(),
-                 final_status="completed", with_output=True, error=None):
+                 final_status="completed", with_output=True, error=None,
+                 agents=None, start_error=None):
         self.replies = []
         self.questions = []
+        self.conversations = []   # (conversation_id, participant_ids)
+        self.starts = []          # (conversation_id, coordinator_id)
+        self._agents_by_conv = {}
         self._counter = 0
         self._runs = {}
         self._pending_first = pending_first
@@ -35,15 +41,25 @@ class FakeWorkflow:
         self._final_status = final_status
         self._with_output = with_output
         self._error = error
+        self.agents = agents      # 模拟 B 的名单服务；None 表示不可用，走兜底名单
+        self._start_error = start_error
 
     def open_conversation(self, creator_id, kind, participants):
         self._counter += 1
         assert kind == "group" and creator_id == USER_ID
-        assert tuple(p.participant_id for p in participants) == (USER_ID, *AGENT_IDS)
-        return Conversation(f"conv-{self._counter}", kind, participants)
+        conversation_id = f"conv-{self._counter}"
+        ids = tuple(p.participant_id for p in participants)
+        self.conversations.append((conversation_id, ids))
+        self._agents_by_conv[conversation_id] = tuple(
+            p.participant_id for p in participants if p.kind == "agent"
+        )
+        return Conversation(conversation_id, kind, participants)
 
     def start_task(self, conversation_id, user_id, goal, coordinator_id):
-        assert coordinator_id == COORDINATOR_ID
+        assert coordinator_id in self._agents_by_conv[conversation_id]
+        self.starts.append((conversation_id, coordinator_id))
+        if self._start_error is not None:
+            raise self._start_error
         self._counter += 1
         task_id = f"task-{self._counter}"
         self._runs[task_id] = {
@@ -138,6 +154,160 @@ def test_run_suite_answers_and_completes():
     assert summary.goal_completion_rate == 1.0
 
 
+class FakeAgentService:
+    """模拟 B 的名单服务：list_agents 返回 AgentSpec 目录。"""
+
+    def __init__(self, specs):
+        self._specs = tuple(specs)
+
+    def list_agents(self):
+        return self._specs
+
+
+def make_case(case_id):
+    return EvaluationCase(case_id, "目标", (
+        Criterion("a", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+    ))
+
+
+def test_rosters_explicit_groups():
+    # 名单不同的相邻用例各开新群；同群续作复用同一 conversation，协调者取名单首位。
+    workflow = FakeWorkflow(artifacts=make_artifacts())
+    cases = (make_case("s1t1"), make_case("s1t2"), make_case("s2t1"))
+    rosters = {
+        "s1t1": ("lead", "dev", "qa", "release"),
+        "s1t2": ("lead", "dev", "qa", "release"),
+        "s2t1": ("chief_editor", "reporter", "fact_checker", "editor"),
+    }
+    summary = RealEvaluator().run_suite(cases, workflow, read_from({}), approve, rosters=rosters)
+    assert len(workflow.conversations) == 2
+    assert workflow.conversations[0][1] == (USER_ID, "lead", "dev", "qa", "release")
+    assert workflow.conversations[1][1] == (USER_ID, "chief_editor", "reporter", "fact_checker", "editor")
+    assert [conv_id for conv_id, _ in workflow.starts] == [
+        workflow.conversations[0][0], workflow.conversations[0][0], workflow.conversations[1][0],
+    ]
+    assert [coord for _, coord in workflow.starts] == ["lead", "lead", "chief_editor"]
+    assert summary.goal_completion_rate == 1.0
+
+
+def test_roster_fallback_chain():
+    # 显式参数缺项 → workflow.agents.list_agents(...)；两者都不可用 → 旧三角色兜底。
+    case = make_case("c1")
+    agent_workflow = FakeWorkflow(artifacts=make_artifacts(), agents=FakeAgentService((
+        AgentSpec("alpha", "A", ()), AgentSpec("beta", "B", ()),
+    )))
+    RealEvaluator().run_suite((case,), agent_workflow, read_from({}), approve)
+    assert agent_workflow.conversations[0][1] == (USER_ID, "alpha", "beta")
+    assert agent_workflow.starts[0][1] == "alpha"
+
+    plain_workflow = FakeWorkflow(artifacts=make_artifacts())
+    RealEvaluator().run_suite((case,), plain_workflow, read_from({}), approve)
+    assert plain_workflow.conversations[0][1] == (USER_ID, *AGENT_IDS)
+    assert plain_workflow.starts[0][1] == COORDINATOR_ID
+
+
+def test_start_failure_preserves_denominator():
+    # 任务启动失败：子任务总数按测试标准保留，全部计为未完成（不丢分母）。
+    workflow = FakeWorkflow(start_error=ValueError("任务启动失败"))
+    case = EvaluationCase("c1", "目标", (
+        Criterion("a", "产物存在", "s1", "artifact_exists", {"name": "r.md"}),
+        Criterion("b", "总体", "goal", "artifact_exists", {"name": "r.md"}),
+    ))
+    summary = RealEvaluator().run_suite((case,), workflow, read_from({}), approve)
+    result = summary.cases[0]
+    assert result.task_id == "" and not result.goal_passed
+    assert result.subtasks_passed == 0 and result.subtasks_total == 1
+    assert "任务启动失败" in result.failure_reason
+    assert summary.goal_completion_rate == 0.0 and summary.subtask_completion_rate == 0.0
+
+
+def test_suite_isolates_arbitrary_exception_types():
+    # 未来引擎抛出元组外的任意异常类型时，单条用例隔离仍生效，套件不中断。
+    class EngineCrash(Exception):
+        pass
+
+    class CrashFirstTask(FakeWorkflow):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._crashed = False
+
+        def start_task(self, conversation_id, user_id, goal, coordinator_id):
+            if not self._crashed:
+                self._crashed = True
+                self.starts.append((conversation_id, coordinator_id))
+                raise EngineCrash("引擎内部崩溃")
+            return super().start_task(conversation_id, user_id, goal, coordinator_id)
+
+    workflow = CrashFirstTask(artifacts=make_artifacts())
+    criterion = Criterion("a", "产物存在", "s", "artifact_exists", {"name": "report.md"})
+    summary = RealEvaluator().run_suite(
+        (EvaluationCase("bad", "目标", (criterion,)),
+         EvaluationCase("ok", "目标", (criterion,))),
+        workflow, read_from({}), approve,
+    )
+    assert summary.cases[0].task_id == "" and not summary.cases[0].goal_passed
+    assert "引擎内部崩溃" in summary.cases[0].failure_reason
+    assert summary.cases[0].subtasks_total == 1
+    assert summary.cases[1].goal_passed  # 崩溃用例之后，后续用例继续执行
+    assert summary.goal_completion_rate == 0.5
+
+
+def make_fake_mid_test(root, scenarios):
+    """构造与课程 Mid_Test 同构的微型目录：每场景一个角色表 + 两个任务文件。"""
+    for scenario_name, agents, tasks in scenarios:
+        scenario = root / scenario_name
+        scenario.mkdir()
+        role_lines = "\n".join(f"| `{agent}` | Role |" for agent in agents)
+        (scenario / "01_role_initialization.md").write_text(
+            f"# Scenario\n\n| Agent ID | Role |\n|---|---|\n{role_lines}\n", encoding="utf-8",
+        )
+        for number, goal in enumerate(tasks, start=1):
+            (scenario / f"0{number + 1}_task_{number}.md").write_text(
+                f"# Scenario, Task {number}: {goal}\n\n```text\n{goal}\n```\n", encoding="utf-8",
+            )
+
+
+def test_mid_test_loader():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        make_fake_mid_test(root, (
+            ("s_a", ("lead", "dev"), ("Build a room booking system with a dashboard", "Extend it")),
+            ("s_b", ("chief", "writer"), ("Produce a news report", "Fact-check the claim")),
+        ))
+        cases, rosters = load_mid_test(root)
+    assert [case.case_id for case in cases] == ["s_a-task1", "s_a-task2", "s_b-task1", "s_b-task2"]
+    assert rosters["s_a-task1"] == ("lead", "dev") == rosters["s_a-task2"]
+    assert rosters["s_b-task1"] == ("chief", "writer")
+    assert cases[0].goal == "Build a room booking system with a dashboard"
+    assert all(criterion.scope == "goal" for criterion in cases[0].criteria)
+    assert {criterion.rule for criterion in cases[0].criteria} == {"task_completed", "quality_llm"}
+    quality = next(criterion for criterion in cases[0].criteria if criterion.rule == "quality_llm")
+    assert quality.expected["focus"] == "software"
+    quality_news = next(criterion for criterion in cases[2].criteria if criterion.rule == "quality_llm")
+    assert quality_news.expected["focus"] == "news"
+
+
+def test_mid_test_loader_rejects_malformed():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            load_mid_test(Path(tmp) / "missing")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("目录不存在应报错")
+
+        scenario = Path(tmp) / "s"
+        scenario.mkdir()
+        (scenario / "01_role_initialization.md").write_text("no agent table", encoding="utf-8")
+        (scenario / "02_task_1.md").write_text("# T\n\n```text\ngoal\n```\n", encoding="utf-8")
+        try:
+            load_mid_test(Path(tmp))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("缺少 Agent ID 表应报错")
+
+
 def test_artifact_rules():
     evaluator = RealEvaluator()
     run = TaskRun(
@@ -197,8 +367,8 @@ def test_unknown_rule_isolated():
     result = summary.cases[0]
     assert not result.goal_passed and "未知判定规则" in result.failure_reason
     assert summary.goal_completion_rate == 0.0
-    assert result.subtasks_total == 1
-    assert summary.subtask_completion_rate == 0.0  # 失败用例保留原验收条件的分母。
+    # 子任务总数按测试标准保留为 1，全部计为未完成（不丢分母）。
+    assert result.subtasks_total == 1 and summary.subtask_completion_rate == 0.0
 
 
 def test_goal_requires_completed_status():
@@ -249,6 +419,78 @@ def test_summarize():
     assert abs(summary.subtask_completion_rate - 2 / 3) < 1e-9
 
 
+def make_completed_run(messages=(), artifacts=(), status="completed", error=None):
+    return TaskRun(
+        task_id="t", goal="目标", status=status,
+        assigned_at=datetime(2026, 11, 15, 10, 0, 0),
+        final_output_at=datetime(2026, 11, 15, 10, 0, 5),
+        ended_at=None, human_wait_seconds=0.0, messages=messages, subtasks=(),
+        tool_records=(), artifacts=artifacts, summary="完成", error=error,
+        recalled_memory_ids=(), memory_updates=(), memory_errors=(),
+    )
+
+
+def test_quality_llm_display_only():
+    # 质量检查仅展示：输入为 goal + 用户输入 + 产物全文，结果不参与 goal_passed 与子任务计数。
+    captured = {}
+
+    def judge(goal, user_inputs, artifacts, expected):
+        captured.update(goal=goal, user_inputs=user_inputs, artifacts=artifacts, expected=expected)
+        return False, "质量不达标：缺少来源"
+
+    messages = (
+        Message("m1", "conv", USER_ID, "请把报告写清楚"),
+        Message("m2", "conv", "writer", "好的"),  # 非 user 输入不传给评审
+    )
+    evaluator = RealEvaluator(judge=judge)
+    result = evaluator.evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("ok", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+            Criterion("quality", "质量评估", "goal", "quality_llm", {"focus": "news"}),
+        )),
+        make_completed_run(messages=messages, artifacts=make_artifacts()),
+        read_from({"art-1": "报告正文".encode("utf-8")}),
+    )
+    checks = {check.criterion_id: check.passed for check in result.checks}
+    assert checks == {"ok": True, "quality": False}
+    assert captured["goal"] == "目标"
+    assert captured["user_inputs"] == ["请把报告写清楚"]
+    assert "report.md" in captured["artifacts"] and "报告正文" in captured["artifacts"]
+    assert captured["expected"] == {"focus": "news"}
+    assert result.goal_passed and result.failure_reason is None  # 质量未通过不影响判定
+    assert result.subtasks_passed == 1 and result.subtasks_total == 1  # 不污染分母
+
+
+def test_quality_llm_fail_closed():
+    def broken(goal, user_inputs, artifacts, expected):
+        raise RuntimeError("未配置 DEEPSEEK_API_KEY，无法执行 LLM 质量评估。")
+
+    result = RealEvaluator(judge=broken).evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("ok", "产物存在", "s", "artifact_exists", {"name": "report.md"}),
+            Criterion("quality", "质量评估", "goal", "quality_llm", {}),
+        )),
+        make_completed_run(artifacts=make_artifacts()),
+        read_from({}),
+    )
+    assert result.goal_passed  # 机械检查全部通过即通过
+    quality = result.checks[1]
+    assert not quality.passed and "质量评估未完成" in quality.evidence
+
+
+def test_task_completed_rule():
+    result = RealEvaluator().evaluate_case(
+        EvaluationCase("c", "目标", (Criterion("done", "完成", "goal", "task_completed", True),)),
+        make_completed_run(status="completed"), read_from({}),
+    )
+    assert result.goal_passed and result.checks[0].passed
+    result = RealEvaluator().evaluate_case(
+        EvaluationCase("c", "目标", (Criterion("done", "完成", "goal", "task_completed", True),)),
+        make_completed_run(status="partial", error="推送失败"), read_from({}),
+    )
+    assert not result.goal_passed and "任务状态" in result.checks[0].evidence
+
+
 def main():
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
     for test in tests:
@@ -256,6 +498,8 @@ def main():
         print(f"PASS {test.__name__}")
     print(f"evaluation 自检全部通过：{len(tests)} 项")
     return 0
+
+
 
 
 if __name__ == "__main__":
