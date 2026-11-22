@@ -46,6 +46,15 @@
 
 ---
 
+
+## v2正式链路补充
+
+| 功能 | 对应链路 |
+| --- | --- |
+| 持续应用与数据 | workflow/bootstrap.py:assemble_services → local_tools/services.py:create_services(app_runner=...) → local_tools/local_service.py:execute → local_tools/app_service.py:AppService.execute → local_tools/app_runner.py:DockerAppRunner → ToolResult.data.url → streamlit_app.py:show_applications |
+| 受控Git | workflow/runtime.py:_call → _wait → local_tools/git_adapter.py:prepare_approval → submit_reply → record_reply → execute → git_status核查不明结果 |
+| 固定指标 | workflow/intake.py:interpret_message提取条件 → workflow.acceptance → workflow/runtime.py:get_run → evaluation/metrics.py:collect_metrics/save_metrics → streamlit_app.py:show_metrics |
+
 # Feature Interfaces
 
 ## 2.1 Communication, Collaboration, and Human Participation
@@ -91,3 +100,7 @@ These features share one flow. C provides tool names and parameter details to A 
 | Automatically measure task completion rates | `evaluation/service.py:Evaluator.run_suite(...)` runs tasks in batches → `workflow/engine.py:Workflow.get_run(task_id)` returns a `contracts.py:TaskRun` → `evaluation/service.py:Evaluator.evaluate_case(...)` checks overall goals and subtasks against the criteria, reading actual artifacts when needed via `local_tools/workspace.py:LocalTools.read_evidence(task_id, artifact_id)` → `evaluation/service.py:Evaluator.summarize(...)` aggregates completion rates. |
 | Automatically measure execution time | `workflow/engine.py:Workflow.start_task(...)` records when the task is assigned, and `run_until_blocked(...)` records when final output is produced. These times are stored in `contracts.py:TaskRun.assigned_at` and `contracts.py:TaskRun.final_output_at`, respectively. `evaluation/service.py:Evaluator.evaluate_case(...)` calculates the difference. Wait time for human replies is tracked separately in `contracts.py:TaskRun.human_wait_seconds`. |
 | Generate official metrics from the course test sets | `evaluation/service.py:Evaluator.run_suite(...)` receives the midterm and final course test cases and sends each task goal to the workflow via `workflow/engine.py:Workflow.start_task(...)`. Expected results and criteria remain in `evaluation/service.py:EvaluationCase.criteria`. In the same file, `Evaluator.evaluate_case(...)` checks the results and `Evaluator.summarize(...)` aggregates them. |
+
+## v2 production paths
+
+Apps: assemble_services → create_services(app_runner) → LocalTools.execute → AppService → DockerAppRunner → ToolResult.data.url → show_applications. Git: _call → prepare_approval → authenticated submit_reply/record_reply → execute → read-only git_status after unknown. Metrics: intake acceptance metadata → workflow.acceptance + get_run → collect_metrics/save_metrics → show_metrics. Public v1 contracts remain unchanged.

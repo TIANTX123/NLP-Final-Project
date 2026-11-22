@@ -68,7 +68,12 @@ class GitPolicyTests(unittest.TestCase):
 
     def test_file_types_links_and_limits_rejected_before_execution(self):
         base = self.ws._directory / self.ws._key / "tasks/task-1"
-        (base / "link.txt").symlink_to(base / "report.md")
+        try:
+            (base / "link.txt").symlink_to(base / "report.md")
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
         (base / "hard.txt").hardlink_to(base / "report.md")
         with patch.object(self.runner, "execute") as run:
             for path in ("link.txt", "hard.txt", "report.md", "missing.txt", "config.json"):

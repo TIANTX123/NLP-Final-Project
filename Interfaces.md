@@ -129,6 +129,23 @@
 
 ---
 
+
+## v2实现补充（公共v1协议不变）
+
+| 接口/数据 | 当前接入 |
+| --- | --- |
+| agents.compose_task_outcome_summary | workflow/runtime.py:start_task注入同组最近两项摘要；保留文件归属，私聊答复不自动并入群摘要 |
+| local_tools/services.py:create_services | 新增可选app_runner，原runner/git_runner保留；workflow/bootstrap.py:assemble_services按本机镜像和可信配置组装 |
+| LocalTools工具目录 | 新增list_files、reuse_artifact和.json/.csv文件；脚本按任务或files清单打包 |
+| 应用工具 | start_app(app_id,script,files?)、app_status(app_id)、stop_app(app_id)、export_app_data(app_id,path,output)；返回ToolResult，URL位于data，导出文件位于artifacts |
+| CServices.external_tools(delegate) | 返回GitToolsAdapter；Git参数以实时ToolSpec为准，搜索下载继续委托D |
+| Git批准 | A的_wait对git_push调用prepare_approval；submit_reply认证答复后调用record_reply；只执行保存的原ToolRequest |
+| workflow/bootstrap.py:rebind_services | 恢复会话或变更角色时重建C和Git适配器，复用相同存储根目录 |
+| evaluation/metrics.py | collect_metrics(runtime,task_id)返回指标；save_metrics保存单任务及会话汇总；人工确认仅从UI记录，不接收模型伪造的确认 |
+| 验收条件 | intake返回值仍可按原四项解包，附acceptance元数据；workflow.acceptance按task_id保存description/rule/expected；不能机械验证的项为manual |
+
+子任务比例统计实际委派步骤的completed状态，不等同独立质量认证。总体目标比例按有证据的验收结果统计，待验证项仍保留在分母。D的quality_llm为可选辅助评审；不自动触发模型或重跑任务。
+
 # Module Interface Agreement v1
 
 This agreement documents the interfaces and shared data types defined in the current Python skeleton. Function_Interface.md shows how those interfaces connect for each feature. The CLI, task workflow, and service implementations are pending.
@@ -257,3 +274,9 @@ This agreement documents the interfaces and shared data types defined in the cur
 - Tools and artifacts. A validates arguments and approval requirements against `ToolSpec`. C controls sandbox access and file handoffs. D uses C's `WorkspaceAccess` for files and commands. C and D define the concrete tool names, arguments, and result fields through these interfaces.
 - Memory. C recalls and updates experience by `agent_id`. A sends relevant execution results to C and passes recalled memories to B for decisions.
 - Evaluation. D checks actual evidence against the test criteria and reports goal and subtask completion rates separately. Elapsed time runs from assignment to final output. Human waiting time is tracked separately. Retain failure evidence when there is no final output.
+
+## v2 implementation additions (public v1 protocols unchanged)
+
+The A runtime injects B's structured continuation summaries, excluding private replies. C adds list_files, reuse_artifact, JSON/CSV and app lifecycle tools. create_services accepts optional app_runner; assemble_services/rebind_services bind available Docker backends without changing Workflow or contracts. App URLs are ToolResult.data, exports are artifacts. GitToolsAdapter replaces legacy D Git handlers: A calls prepare_approval and record_reply, then executes the frozen ToolRequest. Uncertain writes require read-only reconciliation.
+
+evaluation/metrics.py collects and saves per-task and conversation metrics. Intake keeps its four unpackable values and attaches acceptance metadata; workflow.acceptance is persisted by task_id. Completed delegated-step status is an execution counter, separate from evidence-based goal acceptance. Manual checks remain unverified until explicitly confirmed; quality_llm is opt-in and never runs implicitly during rendering.

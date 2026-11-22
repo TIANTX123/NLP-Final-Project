@@ -278,9 +278,9 @@ class RealExternalTools:
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return (
-            _tool("search", "联网搜索并返回可下载来源：SerpAPI优先，DeepSeek、ddgs、Wikipedia依次回退", "query"),
+            _tool("search", "联网搜索并返回可下载来源：配置SerpAPI后优先，ddgs、Wikipedia依次回退", "query"),
             _tool(
-                "download", "下载数据写入沙箱产物：DeepSeek Fetch（Markdown）优先，直连GET兜底；仅接受公网 http(s) 地址",
+                "download", "下载数据写入沙箱产物：公开网页文字优先，直连GET兜底；仅接受公网HTTP/HTTPS地址",
                 "source", optional=("filename", "backup_url"),
             ),
         )

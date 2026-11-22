@@ -43,6 +43,10 @@ def message_text(payload):
     return result, names
 
 
+class IntakeResult(tuple):
+    """Keep the existing four return values, with optional acceptance metadata."""
+
+
 def interpret_message(text, runtime=None):
     """将消息和当前角色交给真实DeepSeek，返回intent、pack、task、reply给页面。
 
@@ -55,6 +59,9 @@ def interpret_message(text, runtime=None):
         "roles": [dict(agent_id=r.agent_id, role=r.role, prompt=r.prompt) for r in runtime.pack.roles]}
     system = '''你是多Agent平台的聊天接入助手。输出一个JSON对象：
 {"intent":"configure|task|chat","reply":"简洁中文说明","task":"需要执行的任务原文或空字符串","team":null或{"title":"团队名称","coordinator_id":"编号","roles":[{"agent_id":"编号","role":"角色名称","prompt":"完整职责原文","capabilities":[]}]}}。
+额外返回acceptance数组，每项包含description、rule、expected。只从用户明确需求提取验收项，不扩大范围。
+rule可用artifact_exists、artifact_contains、tool_succeeded、manual。expected分别为确切产物路径、{name,text}、工具名或null。
+文件名或路径尚不确定时不要猜测，用manual；功能正确性、交互体验、事实准确性等不能靠文件存在或某工具成功证明，必须用manual保留为待验收。acceptance最多12项，普通聊天和角色设置不带工作任务时为空。
 configure：用户提供角色初始化文件、成员职责，或明确要求新增/调整团队。提取全部角色及完整职责，保持原文语言和含义，不概括、不增加固定任务步骤。编号使用已有编号或稳定英文编号。团队需要2至8人，选其中一人为协调者，不额外添加角色。调整已有团队时返回调整后的完整名单，保留未要求修改的成员和编号。
 单独的角色说明不启动任务，task为空。若消息同时明确要求执行任务，task保留用户的完整任务要求，包含所需附件内容。
 task：已有团队时的工作请求或后续任务，不需要用户指定“Task1/Task2”。task保留完整请求及附件，不概括掉验收条件。仅提到角色执行某项任务不代表要修改角色。
@@ -88,4 +95,9 @@ chat：问候、普通讨论或需要澄清的输入。team=null，task为空。
         pack = pack_from_dict(team)
     if intent == "task" and (runtime is None or not task.strip()):
         raise ValueError("请先说明团队角色或补充任务内容。")
-    return intent, pack, task, reply
+    result = IntakeResult((intent, pack, task, reply))
+    result.acceptance = tuple(dict(description=item['description'][:500], rule=item['rule'], expected=item.get('expected'))
+        for item in data.get('acceptance', [])[:12] if isinstance(item, dict)
+        and isinstance(item.get('description'), str) and item.get('rule') in
+        {'artifact_exists', 'artifact_contains', 'tool_succeeded', 'manual'}) if isinstance(data.get('acceptance', []), list) else ()
+    return result

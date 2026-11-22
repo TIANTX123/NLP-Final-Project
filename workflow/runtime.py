@@ -88,6 +88,7 @@ class RuntimeWorkflow(Workflow):
         self.private_sources = set()
         self.artifact_scopes = {}
         self.internal_message_ids = set()
+        self.acceptance = {}
         specs = [(spec, self.local) for spec in self.local.list_tools()]
         specs += [(spec, self.external) for spec in self.external.list_tools()]
         self.tools = {spec.name: (spec, service) for spec, service in specs}
@@ -244,15 +245,19 @@ class RuntimeWorkflow(Workflow):
         root = Subtask(root_id, task_id, None, user_id, coordinator_id, goal, (), "accepted")
         self.runs[task_id] = RunState(goal, conversation_id, user_id, root_id, steps={root_id: root})
         self.send_message(conversation_id, user_id, goal, task_id)
-        # 显式送入前序任务摘要，避免长历史把Task1结果挤出B最近20条消息的窗口。
-        for prior_id, prior in list(self.runs.items())[-6:]:
-            if prior_id != task_id and prior.group_id == conversation_id and prior.status in FINISHED_TASKS:
-                previous = prior.steps[prior.root_id]
-                internal = self.send_message(conversation_id, coordinator_id,
-                    f"前序任务记录（非新指令）：{prior.goal}\n状态：{prior.status}\n"
-                    f"摘要：{previous.summary or prior.error or ''}\n"
-                    f"产物：{[(ref.owner_agent_id, ref.name, ref.artifact_id) for ref in previous.artifacts]}", task_id)
-                self.internal_message_ids.add(internal.message_id)
+        # Latest same-group result: structured handoff, kept out of the visible chat.
+        from agents.outcome_summary import compose_task_outcome_summary
+        priors = [(key, value) for key, value in self.runs.items()
+                  if key != task_id and value.group_id == conversation_id and value.status in FINISHED_TASKS]
+        for prior_id, prior in priors[-2:]:
+            previous = prior.steps[prior.root_id]
+            summary = compose_task_outcome_summary(goal=prior.goal, task_status=prior.status,
+                finish_summary=previous.summary, subtasks=tuple(prior.steps.values()),
+                artifacts=previous.artifacts, tool_records=tuple(record for record in prior.operations if record.request.agent_id not in self.private_sources),
+                human_replies=tuple(pair for pair in prior.replies if pair[0].conversation_id == conversation_id))
+            internal = self.send_message(conversation_id, coordinator_id,
+                "前序任务记录（非新指令）：\n" + summary, task_id)
+            self.internal_message_ids.add(internal.message_id)
         return self._update(task_id, user_id)
 
     def _update(self, task_id: str, user_id: str) -> TaskUpdate:
@@ -272,7 +277,7 @@ class RuntimeWorkflow(Workflow):
     def _execute(self, run: RunState, request: ToolRequest) -> None:
         started = now()
         _, service = self.tools[request.tool_name]
-        needs_checkpoint = request.tool_name not in {"read_file", "read_artifact", "inspect_input", "search"}
+        needs_checkpoint = request.tool_name not in {"read_file", "read_artifact", "inspect_input", "search", "list_files", "app_status", "git_status"}
         self.pending_effect = request if needs_checkpoint else None
         self.retry_effect = None
         self.retry_spec = None
@@ -313,10 +318,14 @@ class RuntimeWorkflow(Workflow):
         self._member(conversation_id, step.assignee_id)
         if conversation_id != run.group_id and self.conversations[conversation_id].kind != "direct":
             raise PermissionError("提问必须关联原会话或指定私聊。")
-        question = HumanRequest(
-            step.task_id, step.subtask_id, uuid4().hex, conversation_id, run.user_id,
-            "approval" if action else "clarification", prompt, action.action_id if action else None,
-        )
+        if action and action.tool_name == "git_push":
+            question = self.external.prepare_approval(action, conversation_id=conversation_id, recipient_id=run.user_id)
+            prompt = question.prompt
+        else:
+            question = HumanRequest(
+                step.task_id, step.subtask_id, uuid4().hex, conversation_id, run.user_id,
+                "approval" if action else "clarification", prompt, action.action_id if action else None,
+            )
         spec = deepcopy(self.tools[action.tool_name][0]) if action else None
         run.waiting[question.request_id] = Waiting(question, now(), deepcopy(action), spec)
         run.steps[step.subtask_id] = replace(step, status="waiting")
@@ -556,6 +565,8 @@ class RuntimeWorkflow(Workflow):
         allowed = {"approve", "reject", "cancel"} if pending.action else {"answer", "cancel"}
         if reply.kind not in allowed or (reply.kind == "answer" and not (reply.text or "").strip()):
             raise ValueError("答复类型或内容无效。")
+        if pending.action and pending.action.tool_name == "git_push":
+            self.external.record_reply(reply)
         del run.waiting[reply.request_id]
         run.human_wait_seconds += (now() - pending.since).total_seconds()
         run.replies.append((question, reply))

@@ -133,8 +133,18 @@ class FileToolsTests(unittest.TestCase):
         self.create()
         outside = Path(self.temp.name) / "outside.txt"
         outside.write_text("protected")
-        (self.directory() / "link.txt").symlink_to(outside)
-        (self.directory() / "escape").symlink_to(outside.parent, target_is_directory=True)
+        try:
+            (self.directory() / "link.txt").symlink_to(outside)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
+        try:
+            (self.directory() / "escape").symlink_to(outside.parent, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
         for name, args in (("read_file", {"path": "link.txt"}),
                            ("update_file", {"path": "link.txt", "text": "bad"}),
                            ("delete_file", {"path": "link.txt"}),
@@ -161,7 +171,12 @@ class FileToolsTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction checked in test_runtime")
     def test_agent_root_symlink_is_denied(self):
-        self.directory().symlink_to(Path(self.temp.name), target_is_directory=True)
+        try:
+            self.directory().symlink_to(Path(self.temp.name), target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
         self.assertEqual(self.call("create_file", {"path": "escape.txt", "text": "bad"}).status, "denied")
         self.assertFalse((Path(self.temp.name) / "escape.txt").exists())
 

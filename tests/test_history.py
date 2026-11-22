@@ -117,7 +117,12 @@ class HistoryTests(unittest.TestCase):
         os.link(outside, directory / "link.txt")
         self.assertEqual(self.call("list_files", {"prefix": ""}).status, "denied")
         (directory / "link.txt").unlink()
-        (directory / "escape").symlink_to(self.tmp.name, target_is_directory=True)
+        try:
+            (directory / "escape").symlink_to(self.tmp.name, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
         self.assertEqual(self.call("list_files", {"prefix": "escape"}).status, "denied")
 
     def test_reuse_after_restart_binds_new_task_and_preserves_old_evidence(self):

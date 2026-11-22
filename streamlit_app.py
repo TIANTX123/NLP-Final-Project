@@ -9,7 +9,9 @@ from pathlib import PurePosixPath, Path
 
 import streamlit as st
 
-from contracts import HumanReply
+from contracts import HumanReply, ToolRequest
+from uuid import uuid4
+from evaluation.metrics import collect_metrics, save_metrics
 from evaluation.service import Criterion, EvaluationCase
 from workflow.bootstrap import USER, build_runtime, update_team
 from workflow.intake import message_text, interpret_message
@@ -55,7 +57,8 @@ def accept_message(payload):
             workflow.send_message(chat_id, runtime.pack.coordinator_id,
                 "已记录补充信息。请处理待回复问题，或继续当前任务。", update.task_id)
             return
-    intent, pack, task, answer = interpret_message(text, runtime)
+    intake = interpret_message(text, runtime)
+    intent, pack, task, answer = intake
     if intent == "configure":
         if runtime is None:
             runtime = build_runtime(pack)
@@ -77,7 +80,9 @@ def accept_message(payload):
         st.session_state.intake_messages.append(("assistant", answer or "请说明需要完成的工作及成员职责。"))
     elif intent == "task":
         # 已有团队的任务保留用户本次发送的完整原文与附件，避免提取时遗漏约束。
-        receive_update(runtime, runtime.workflow.start_task(runtime.group_id, USER, text, runtime.pack.coordinator_id))
+        update = runtime.workflow.start_task(runtime.group_id, USER, text, runtime.pack.coordinator_id)
+        runtime.workflow.acceptance[update.task_id] = getattr(intake, 'acceptance', ())
+        receive_update(runtime, update)
         st.session_state.auto_run = True
     else:
         runtime.workflow.send_message(runtime.group_id, USER, text)
@@ -120,6 +125,10 @@ def receive_update(runtime, update):
                 f"{STATES[run.status]}：{run.summary or run.error or '请查看执行记录。'}", run.task_id)
             st.session_state.deliveries[delivery.message_id] = run.task_id
             st.session_state.completed.add(update.task_id)
+            try:
+                save_metrics(runtime, update.task_id)
+            except (OSError, ValueError, TypeError) as error:
+                st.session_state.record_warning = f"指标导出暂未更新：{error}；任务成果已保留。"
 
     elif update.status == "waiting_for_user":
         st.session_state.auto_run = False
@@ -291,12 +300,76 @@ def show_artifacts(runtime, run):
                     st.text(f"{runtime.workflow.directory.get(copy.owner_agent_id).role if copy.owner_agent_id in runtime.workflow.directory else copy.owner_agent_id}：{copy.name}")
 
 
+def show_metrics(runtime, run):
+    report = collect_metrics(runtime, run.task_id)
+    completed = report['subtasks_passed']
+    total = report['subtasks_total']
+    left, right = st.columns(2)
+    left.metric("任务完成率 · 子任务执行", f"{completed / total:.0%}" if total else "不适用",
+                help="按实际委派子任务的结束状态统计，不包含协调根任务，不代表独立质量验收通过。")
+    left.caption(f"已完成{completed}/{total}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
+    seconds = report['elapsed_seconds']
+    right.metric("执行时间", f"{seconds:.1f}秒" if seconds is not None else "未生成最终输出")
+    right.caption(f"含人工等待{report['human_wait_seconds']:.1f}秒" +
+                  (f"；实际运行{report['observed_seconds']:.1f}秒" if seconds is None and report['observed_seconds'] is not None else ""))
+    group = runtime.workflow.runs[run.task_id].group_id
+    reports = [collect_metrics(runtime, key) for key, item in runtime.workflow.runs.items()
+               if item.group_id == group and item.status in FINISHED_TASKS]
+    done = sum(item['goal_status'] == 'passed' for item in reports)
+    waiting = sum(item['goal_status'] == 'unverified' for item in reports)
+    st.caption(f"本会话总体目标完成率：{done}/{len(reports)}（{done/len(reports):.0%}），其中{waiting}项待验证。")
+    with st.expander("查看验收依据"):
+        st.caption("运行结束不等于业务验收通过。功能和内容等不能自动确认的条件保留为待验证，不额外调用模型或重复运行任务。")
+        st.dataframe(report['checks'], hide_index=True) if report['checks'] else st.write("尚未提供验收条件；仅报告执行统计。")
+        with st.form('acceptance-' + run.task_id):
+            st.caption("实际检查后，可逐项记录人工验收；不会启动或重复执行应用。")
+            statuses = {}
+            for index, check in enumerate(report['checks']):
+                if check['status'] == 'unverified':
+                    statuses[str(index)] = st.selectbox(check['description'], ['待验证', '通过', '不通过'], key=f"verdict-{run.task_id}-{index}")
+            if st.form_submit_button("保存验收结果"):
+                entries = list(runtime.workflow.acceptance.get(run.task_id, ()))
+                for index, value in statuses.items():
+                    if value != '待验证':
+                        entries[int(index)] = {**entries[int(index)], 'rule':'human_confirmed', 'expected':value == '通过'}
+                with session_guard(runtime):
+                    runtime.workflow.acceptance[run.task_id] = entries
+                    persist(runtime)
+                    save_metrics(runtime, run.task_id)
+                st.rerun()
+        st.download_button("下载任务指标", json.dumps(report, ensure_ascii=False, indent=2),
+            file_name=f"{run.task_id}-metrics.json", mime="application/json", key='metrics-' + run.task_id)
+
+
+def show_applications(runtime, run):
+    seen = {}
+    for record in run.tool_records:
+        if record.request.tool_name in {'start_app', 'app_status', 'stop_app'}:
+            seen[(record.request.agent_id, record.request.arguments['app_id'])] = record.result
+    for (owner, app_id), result in seen.items():
+        with st.container(border=True):
+            st.write(f"应用：{app_id} · {runtime.display_names.get(owner, owner) if hasattr(runtime, 'display_names') else owner}")
+            key = (str(runtime.root), owner, app_id)
+            cache = st.session_state.setdefault('app_status_cache', {})
+            if key not in cache or st.button("刷新应用状态", key=f"app-refresh-{run.task_id}-{owner}-{app_id}"):
+                query = ToolRequest(run.task_id, 'ui-status', uuid4().hex, owner, 'app_status', {'app_id':app_id})
+                cache[key] = runtime.services.local_tools.execute(query)
+            current = cache[key]
+            if current.status == 'succeeded':
+                st.caption(f"状态：{current.data.get('state')}；业务数据保留：{current.data.get('data_retained')}")
+                if current.data.get('url'):
+                    st.link_button("打开应用", current.data['url'])
+            else:
+                st.warning(current.error or '应用状态未能确认')
+
 def show_run(runtime, task_id):
     run = runtime.workflow.get_run(task_id)
     st.caption(f"任务：{task_id} · {STATES[run.status]}")
     if run.error:
         st.error(run.error)
     if run.status in FINISHED_TASKS:
+        show_metrics(runtime, run)
+        show_applications(runtime, run)
         show_artifacts(runtime, run)
     with st.expander("查看模块执行记录"):
         st.write("子任务")
@@ -334,6 +407,13 @@ def show_run(runtime, task_id):
                     case = EvaluationCase(task_id, run.goal, criteria)
                     st.session_state.evaluations[task_id] = runtime.evaluator.evaluate_case(
                         case, run, runtime.services.local_tools.read_evidence)
+                    with session_guard(runtime):
+                        runtime.workflow.acceptance[task_id] = [dict(description=c.description,
+                            rule=c.rule if c.rule in {'artifact_exists','artifact_equals','artifact_contains','tool_succeeded'} else 'manual',
+                            expected=c.expected) for c in criteria]
+                        persist(runtime)
+                        save_metrics(runtime, task_id)
+                    st.rerun()
                 except (ValueError, TypeError, KeyError, OSError) as error:
                     st.error(f"条件或检查有误：{error}")
             if task_id in st.session_state.evaluations:

@@ -31,8 +31,8 @@ Agent提出问题时进入相应会话回答；授权操作仍使用“批准/�
 | `workflow/engine.py`、`workflow/runtime.py` | 保留原Workflow接口；把上下文交给B，根据返回动作发消息、委派、调用C/D、提问和恢复 |
 | `agents/service.py`、`agents/llm_client.py` | 使用真实DeepSeek返回一次动作；正式运行启用strict，调用/解析连续失败后明确报错 |
 | `local_tools/local_service.py`、`memory_service.py` | 读写真实文件、保存快照、显式交接、检索/学习；任务结束后登记产物供页面和D读取 |
-| `local_tools/windows_workspace.py`、`docker_runner.py` | Windows文件操作兼容；脚本仍进入断网、限时、限资源的Docker容器，不挂载宿主工作目录 |
-| `external_tools/service.py` | 真实搜索及公开网页下载；下载写入当前任务目录。正式入口暂不开放Git工具 |
+| `local_tools/_windows_files.py`、`docker_runner.py` | Windows文件操作兼容；脚本仍进入断网、限时、限资源的Docker容器，不挂载宿主工作目录 |
+| `external_tools/service.py` | 真实搜索及公开网页下载；下载写入当前任务目录。Git经C适配器调用；推送须绑定具体产物并获批准 |
 | `evaluation/service.py` | 根据用户提供的明确criteria检查实际记录和产物，不把结束状态直接当作质量合格 |
 | `workflow/records.py` | 保存不含客户端密钥的TaskRun JSON |
 
@@ -82,6 +82,26 @@ Agent提出问题时进入相应会话回答；授权操作仍使用“批准/�
 
 ---
 
+
+## v2应用、发布与固定指标
+
+本机已构建应用和Git镜像。其他电脑先启动Docker Desktop，再在项目根目录执行：
+
+```powershell
+docker build --pull=false -f local_tools/Dockerfile.app -t nlp-c-app:local local_tools
+docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local_tools
+```
+
+用原run_app.py启动即可。新建会话后发送角色与任务，Agent按实际工具表生成应用；运行结果显示“打开应用”和状态刷新。业务数据写入DATA_DIR，监听PORT；同一app_id停止、更新、重启会保留数据。数据导出前先停止应用；不同应用的数据不会自动实时同步。历史HTML预览及下载保留。
+
+Git默认可以本地提交；推送需在现有.env中另配NLP_GIT_REPOSITORY_URL、NLP_GIT_USERNAME和NLP_GIT_TOKEN，实际令牌不要提交。模型不能指定任意发布仓库。用户批准绑定完整提交和文件清单，unknown先git_status核查。未配置目标时不开放推送。本轮只验证内部临时HTTPS仓库，没有向GitHub发布生成产物。
+
+任务结束固定显示子任务执行完成数/总数及耗时，根任务不计入子任务分母。耗时从正式start_task到最终输出，含人工等待；无最终输出时明确说明并另列实际运行时间。总体目标完成率按当前会话已结束任务统计，失败和待验证项不会被丢弃。入口识别时顺带提取验收条件，不增加模型请求；能由实际记录验证的自动检查，业务功能/事实准确性等不能自动确认的保留为待验证，可在“查看验收依据”中逐项记录人工检查。运行结束不等于验收通过；D的模型质量评审仅按显式条件调用，不默认增加耗时。
+
+每任务指标保存到tasks/<task_id>/metrics.json，本会话汇总为团队根目录metrics.json。验收条件随session.json保存；旧会话无条件时不会伪造验收通过。旧C数据库升级前自动保留state-v1.1-backup.sqlite3，正常启动不会回写该备份。恢复v1.1前需另行复制备份，不应使用旧代码直接打开已升级的活动数据库。
+
+普通回归python -m unittest discover -s tests；UI检查python -m tests.ui_runtime_check和python -m tests.ui_stability_check。真实应用测试设NLP_C_APP_TESTS=1；真实Git设NLP_C_GIT_TESTS=1。Windows无符号链接创建权限的测试会明确跳过，不能据此宣称已验证。
+
 # Running guide
 
 The existing contracts and public v1 interfaces are preserved. Production uses real B/C/D implementations without simulated agents or tools.
@@ -98,7 +118,7 @@ Run the PowerShell commands in the Chinese startup section above with the config
 
 `streamlit_app.py` → `workflow/bootstrap.py` assembles services → `workflow/engine.py:create_workflow` returns the implementation in `workflow/runtime.py` → B decides one action → A routes it to C/D or asks the human → results return to B. At completion, C learns and registers deliverables; the UI reads the authorized evidence and D checks explicit criteria.
 
-Windows file operations are implemented in `local_tools/windows_workspace.py`; code still executes in constrained, offline Docker containers. No host workspace is mounted into the code container. Downloads use task-scoped paths. The model client and key are not included in saved run records.
+Windows file operations are implemented in `local_tools/_windows_files.py`; code still executes in constrained, offline Docker containers. No host workspace is mounted into the code container. Downloads use task-scoped paths. The model client and key are not included in saved run records.
 
 Each team has a separate `runs/team-<id>/` directory containing private agent files, SQLite artifacts/memory, team configuration, and `tasks/<task_id>/run.json`. Conversation and workflow snapshots are now saved in session.json. Select a saved conversation in the sidebar after reopening. Restoration is paused; pending approvals are re-confirmed, uncertain interrupted operations become unknown and require reconciliation rather than automatic replay. Revision checks and an OS lock prevent stale pages from overwriting or concurrently advancing the same session. Older run.json-only records cannot reconstruct a full conversation.
 
@@ -108,7 +128,7 @@ The suggested task above asks a developer agent to write, test and execute a sum
 
 D supports explicit `artifact_exists`, `artifact_equals`, `artifact_contains` and `tool_succeeded` criteria. Use complete artifact names. A completed workflow is not automatically a quality pass.
 
-Git publishing, persistent generated web applications, service URLs remain unavailable. Code containers have only the Python standard library and no network. Generic testing requires `test_file`; generic execution uses `mode=cli` with input/output arguments. HTML preview/download is supported. Search depends on live sources and may fall back to Wikipedia, which is not comprehensive current-news coverage.
+Persistent Python HTTP applications and local service URLs are enabled with nlp-c-app:local. Git uses nlp-c-git:local; pushes additionally require trusted repository configuration and exact user approval. Code containers have only the Python standard library and no network. Generic testing requires `test_file`; generic execution uses `mode=cli` with input/output arguments. HTML preview/download is supported. Search depends on live sources and may fall back to Wikipedia, which is not comprehensive current-news coverage.
 
 The test commands above run module and UI checks. UI tests use a deterministic decision source only within tests while exercising real A/C. `python -X utf8 -m tests.live_runtime_check` explicitly invokes paid real DeepSeek and Docker. `NLP_C_DOCKER_TESTS=1` enables C's real Docker checks. Unsupported POSIX/Git tests are skipped on Windows and are not validated capabilities.
 
@@ -126,3 +146,11 @@ DeepSeek响应接收不完整（包括IncompleteRead）会转换为可控网络�
 若仍保存失败，页面暂停并保留内存状态，请勿关闭。点击“重试保存”仅保存，不调用模型或工具；保存成功后仍暂停，可再点击“继续执行”。执行前保存失败的原请求会保留，继续时复核工具定义；执行后保存失败保留已记录结果，不重复执行。运行记录导出暂时失败会提示，核心会话快照独立保存。
 
 Network response truncation is discarded and converted to a controlled LLM error, using the existing bounded retry. JSON snapshot replacement retries only Windows errors 5/32/33 with 50/100/200ms delays. UI-only updates no longer save redundant snapshots. Failed saves retain memory and the previous disk snapshot; Retry Save performs no model or tool calls. Continue remains a separate action. Pre/post-tool failures do not mark the task failed or replay a completed tool. Read-only actions skip the pre-execution snapshot.
+
+## v2 applications, publication and metrics
+
+Build nlp-c-app:local and nlp-c-git:local with the commands above, then use the existing run_app.py. Apps listen on PORT and persist business records under DATA_DIR. Stop before exporting; reuse app_id for retained data. URLs are local to this Docker host. Agent workspaces, browser preview and application business storage are separate.
+
+Set NLP_GIT_REPOSITORY_URL, NLP_GIT_USERNAME and NLP_GIT_TOKEN only in ignored local configuration to enable approved pushes. The internal HTTPS test does not publish to GitHub. Search keeps the working ddgs/Wikipedia defaults; SerpAPI is optional with SERPAPI_API_KEY.
+
+Finished tasks always show delegated-subtask execution counters and elapsed time. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified until explicitly checked by the user. No default extra model review is performed. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.

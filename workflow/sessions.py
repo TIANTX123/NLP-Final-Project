@@ -107,7 +107,7 @@ def _save_session(runtime, deliveries=None):
     with session_guard(runtime):
         workflow = runtime.workflow
         data = {key: getattr(workflow, key) for key in ("conversations", "messages", "runs", "chat_cursor",
-            "private_sources", "artifact_scopes", "internal_message_ids", "pending_effect", "retry_effect", "retry_spec")}
+            "private_sources", "artifact_scopes", "internal_message_ids", "acceptance", "pending_effect", "retry_effect", "retry_spec")}
         revision = getattr(runtime, "revision", 0) + 1
         payload = {"version": 1, "revision": revision, "group_id": runtime.group_id,
                    "names": getattr(runtime, "display_names", {r.agent_id:r.role for r in runtime.pack.roles}),
@@ -130,7 +130,7 @@ def _save_session(runtime, deliveries=None):
 
 
 def load_session(root):
-    from workflow.bootstrap import build_runtime, pack_from_dict
+    from workflow.bootstrap import build_runtime, pack_from_dict, rebind_services
     from local_tools.services import create_services
     root = Path(root)
     payload = json.loads((root / "session.json").read_text(encoding="utf-8"))
@@ -138,7 +138,7 @@ def load_session(root):
         raise ValueError("不支持的会话版本。")
     pack = pack_from_dict(json.loads((root / "team.json").read_text(encoding="utf-8")))
     runtime = build_runtime(pack, root, persist_team=False)
-    services = create_services(root, payload["ids"], runner=runtime.services.local_tools._runner)
+    services = rebind_services(runtime, payload["ids"])
     runtime.services = services
     workflow = runtime.workflow
     workflow.local, workflow.memory = services.local_tools, services.memory
@@ -155,8 +155,14 @@ def load_session(root):
             continue
         for waiting in list(run.approved.values()):
             step = run.steps[waiting.question.subtask_id]
+            action = waiting.action
+            if action.tool_name == "git_push":
+                # C answers are immutable: a new confirmation needs a new action,
+                # otherwise a user could not reject a previously approved action.
+                from dataclasses import replace
+                action = replace(action, action_id=uuid4().hex)
             workflow._wait(run, step, waiting.question.conversation_id,
-                "会话重新打开，请重新确认尚未执行的操作：\n" + waiting.question.prompt, waiting.action)
+                "会话重新打开，请重新确认尚未执行的操作：\n" + waiting.question.prompt, action)
         run.approved.clear()
     effect = workflow.pending_effect
     if effect is not None:
@@ -168,6 +174,13 @@ def load_session(root):
         workflow.pending_effect = None
         workflow.retry_effect = None
         workflow.retry_spec = None
+    if workflow.retry_effect is not None and workflow.retry_effect.tool_name == "git_push":
+        from dataclasses import replace
+        action = replace(workflow.retry_effect, action_id=uuid4().hex)
+        run = workflow.runs[action.task_id]
+        workflow._wait(run, run.steps[action.subtask_id], run.group_id,
+                       "请重新确认尚未执行的发布。", action)
+        workflow.retry_effect = workflow.retry_spec = None
     for run in workflow.runs.values():
         if run.status not in FINISHED_TASKS:
             run.status = "waiting_for_user" if run.waiting else "running"

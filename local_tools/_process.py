@@ -51,7 +51,7 @@ def communicate_bounded(argv, payload, timeout, limit):
         if os.name == "nt":
             from local_tools._windows_job import WindowsJob
             job = WindowsJob()
-            options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, bufsize=0, **options)
         if job is not None:

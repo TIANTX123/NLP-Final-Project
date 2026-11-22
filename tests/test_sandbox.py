@@ -120,7 +120,12 @@ class SandboxTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction checked in test_runtime")
     def test_snapshot_rejects_links_before_container_execution(self):
         directory = self.workspace._directory / self.workspace._key
-        (directory / "escape.txt").symlink_to(Path(self.temp.name) / "outside")
+        try:
+            (directory / "escape.txt").symlink_to(Path(self.temp.name) / "outside")
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows用户没有创建符号链接的权限。")
+            raise
         with patch.object(self.runner, "run") as run:
             result = self.local.execute(self.request())
             run.assert_not_called()

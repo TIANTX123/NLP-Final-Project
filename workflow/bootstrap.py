@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass, replace
 import json
+import os
+import time
+import sqlite3
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +16,7 @@ from agents.service import DeepSeekAgentService
 from contracts import Participant, ToolResult
 from evaluation.service import RealEvaluator
 from external_tools.service import RealExternalTools
+from local_tools import DockerAppRunner, DockerGitRunner, GitRemote, GitCredentials
 from local_tools.docker_runner import DockerRunner
 from local_tools.services import CServices, create_services
 from workflow.engine import create_workflow
@@ -37,7 +41,17 @@ def pack_from_dict(data):
         scenario_id=data.get("scenario_id", "custom"), title=data.get("title", "自定义团队"))
 
 
+_docker_checks = {}
+
 def docker_status(image="python:3.12-slim"):
+    cached = _docker_checks.get(image)
+    if cached and time.monotonic() - cached[0] < 30:
+        return cached[1]
+    result = _check_docker(image)
+    _docker_checks[image] = (time.monotonic(), result)
+    return result
+
+def _check_docker(image):
     """确认Docker和镜像可用后才向B开放代码执行工具。"""
     if not shutil.which("docker"):
         return False, "未安装Docker，脚本执行不可用。"
@@ -80,6 +94,49 @@ class RuntimeExternalTools(RealExternalTools):
         return super().execute(request, _TaskWorkspace(workspace, request.task_id))
 
 
+def assemble_services(root, ids):
+    """Receive trusted deployment config; expose only actually available backends."""
+    scripts, execution = docker_status()
+    apps, app_info = docker_status("nlp-c-app:local")
+    git_ok, git_info = docker_status("nlp-c-git:local")
+    remote = None
+    url = os.environ.get("NLP_GIT_REPOSITORY_URL", "").strip()
+    if url and git_ok:
+        def credentials(_url):
+            token = os.environ.get("NLP_GIT_TOKEN", "")
+            if not token:
+                raise OSError("未配置NLP_GIT_TOKEN。")
+            return GitCredentials(os.environ.get("NLP_GIT_USERNAME", "x-access-token"), token)
+        remote = GitRemote(url, credential_provider=credentials)
+    database = Path(root) / 'state.sqlite3'
+    backup = Path(root) / 'state-v1.1-backup.sqlite3'
+    if database.exists() and not backup.exists():
+        with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as source:
+            if source.execute('PRAGMA user_version').fetchone()[0] <= 4:
+                with sqlite3.connect(backup) as destination:
+                    source.backup(destination)
+    services = create_services(root, ids, runner=DockerRunner() if scripts else None,
+        app_runner=DockerAppRunner() if apps else None,
+        git_runner=DockerGitRunner(remote=remote) if git_ok else None)
+    external = services.external_tools(RuntimeExternalTools())
+    capabilities = {"脚本测试与运行": execution,
+        "持续运行的应用": "已启用：本机应用地址与持久业务数据" if apps else "未启用：Docker或nlp-c-app:local镜像未就绪",
+        "Git发布": ("已启用：发布前绑定具体文件并请求批准" if remote else "仅本地提交；配置发布仓库及凭据后启用推送") if git_ok else "未启用：Docker或nlp-c-git:local镜像未就绪"}
+    return services, external, capabilities
+
+
+def rebind_services(runtime, ids):
+    """Rebuild tools after team/session changes; retain the same persistent root."""
+    services, external, capabilities = assemble_services(runtime.root, ids)
+    runtime.services = services
+    workflow = runtime.workflow
+    workflow.local, workflow.memory, workflow.external = services.local_tools, services.memory, external
+    workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external)
+                      for spec in service.list_tools()}
+    runtime.capabilities.update(capabilities)
+    return services
+
+
 @dataclass
 class Runtime:
     root: Path
@@ -102,18 +159,15 @@ def build_runtime(pack: ScenarioPack, root=None, *, persist_team=True):
     # 代码/HTML生成比短聊天耗时长；socket超时仍由B有限重试。
     client.timeout_seconds = 120
     agents = DeepSeekAgentService(llm=client, pack=pack, max_retries=1, strict=True)
-    enabled, execution = docker_status()
-    services = create_services(root, tuple(item.agent_id for item in agents.list_agents()),
-                               runner=DockerRunner() if enabled else None)
-    workflow = create_workflow(agents, services.local_tools, services.memory, RuntimeExternalTools())
+    services, external, backend_info = assemble_services(root, tuple(item.agent_id for item in agents.list_agents()))
+    workflow = create_workflow(agents, services.local_tools, services.memory, external)
     conversation = workflow.open_conversation(USER, "group", (Participant(USER, "human"),
         *(Participant(item.agent_id, "agent") for item in agents.list_agents())))
     evaluator = RealEvaluator(agent_ids=tuple(item.agent_id for item in agents.list_agents()),
                               coordinator_id=pack.coordinator_id)
     capabilities = {"Agent决策": f"真实DeepSeek（{client.model}）", "文件": "真实文件、私有目录与产物快照",
                     "记忆": "持久化记忆", "搜索与下载": "联网搜索与下载；依赖网络及来源可用性",
-                    "脚本测试与运行": execution, "Git发布": "未启用：发布流程与环境仍待接通",
-                    "持续运行的应用": "未启用：当前脚本工具执行后退出"}
+                    **backend_info}
     runtime = Runtime(root, pack, agents, services, workflow, evaluator, conversation.conversation_id, capabilities)
     runtime.display_names = {role.agent_id: role.role for role in pack.roles}
     root.mkdir(parents=True, exist_ok=True)
@@ -134,8 +188,7 @@ def update_team(runtime, pack):
     # 旧身份仍供历史记忆展示使用；本轮协作者只来自新pack。
     old_ids = tuple(runtime.services.local_tools._workspaces)
     ids = tuple(dict.fromkeys((*old_ids, *(role.agent_id for role in pack.roles))))
-    runner = runtime.services.local_tools._runner
-    services = create_services(runtime.root, ids, runner=runner)
+    services = rebind_services(runtime, ids)
     workflow = runtime.workflow
     runtime.agents.load_pack(pack)
     workflow.directory = {agent.agent_id: agent for agent in runtime.agents.list_agents()}
