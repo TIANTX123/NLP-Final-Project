@@ -16,6 +16,7 @@ from external_tools.service import ExternalTools
 from local_tools.memory import MemoryService
 from local_tools.workspace import LocalTools
 from workflow.engine import Workflow
+from workflow.errors import SessionSaveError
 
 
 FINISHED_STEPS = {"completed", "partial", "failed", "declined", "cancelled"}
@@ -82,6 +83,8 @@ class RuntimeWorkflow(Workflow):
         self.on_update = None
         self.on_checkpoint = None
         self.pending_effect = None
+        self.retry_effect = None
+        self.retry_spec = None
         self.private_sources = set()
         self.artifact_scopes = {}
         self.internal_message_ids = set()
@@ -269,9 +272,18 @@ class RuntimeWorkflow(Workflow):
     def _execute(self, run: RunState, request: ToolRequest) -> None:
         started = now()
         _, service = self.tools[request.tool_name]
-        self.pending_effect = request
-        if self.on_checkpoint:
-            self.on_checkpoint()
+        needs_checkpoint = request.tool_name not in {"read_file", "read_artifact", "inspect_input", "search"}
+        self.pending_effect = request if needs_checkpoint else None
+        self.retry_effect = None
+        self.retry_spec = None
+        if self.on_checkpoint and needs_checkpoint:
+            try:
+                self.on_checkpoint()
+            except SessionSaveError:
+                self.pending_effect = None
+                self.retry_effect = request
+                self.retry_spec = deepcopy(self.tools[request.tool_name][0])
+                raise
         try:
             if service is self.local:
                 result = self.local.execute(request)
@@ -290,11 +302,11 @@ class RuntimeWorkflow(Workflow):
                          "restricted" if request.agent_id in self.private_sources else "team")
                 self.artifact_scopes[ref.artifact_id] = scope
         self.pending_effect = None
-        if self.on_checkpoint:
-            self.on_checkpoint()
         if request.tool_name == "share_artifact" and result.status == "succeeded":
             from workflow.sharing import sharing_description
             self.send_message(run.group_id, request.agent_id, sharing_description(self, request), request.task_id)
+        if self.on_checkpoint:
+            self.on_checkpoint()
 
     def _wait(self, run: RunState, step: Subtask, conversation_id, prompt, action=None) -> None:
         self._member(conversation_id, run.user_id)
@@ -483,6 +495,17 @@ class RuntimeWorkflow(Workflow):
             if step.status == "accepted":
                 step = replace(step, status="running")
                 run.steps[step.subtask_id] = step
+            if self.retry_effect is not None and self.retry_effect.subtask_id == step.subtask_id:
+                request = self.retry_effect
+                service = self.tools.get(request.tool_name)
+                current = next((spec for spec in service[1].list_tools() if spec.name == request.tool_name), None) if service else None
+                if current != self.retry_spec:
+                    self._record(run, request, ToolResult(request.task_id, request.action_id,
+                        "denied", {}, error="保存暂停期间工具定义变化，原操作未执行，请重新发起。"))
+                    self.retry_effect = self.retry_spec = None
+                else:
+                    self._execute(run, request)
+                continue
             action = run.approved.pop(step.subtask_id, None)
             if action is not None:
                 request = action.action
@@ -506,6 +529,8 @@ class RuntimeWorkflow(Workflow):
                 if failures >= 3:
                     self._wait(run, step, run.group_id,
                         f"连续委派未通过校验：{error}。请补充安排后继续。")
+            except SessionSaveError:
+                raise
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 run.steps[step.subtask_id] = replace(step, status="failed", summary=str(error))
                 if step.subtask_id == run.root_id:

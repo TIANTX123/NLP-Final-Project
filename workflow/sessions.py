@@ -6,16 +6,30 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from uuid import uuid4
 
 import contracts
 from workflow.runtime import RunState, Waiting, FINISHED_TASKS
+from workflow.errors import SessionSaveError
 
 _types = {name: value for name, value in vars(contracts).items()
           if isinstance(value, type) and is_dataclass(value)}
 _types.update(RunState=RunState, Waiting=Waiting)
 _mutex = threading.RLock()
 _local = threading.local()
+
+
+def replace_snapshot(source, destination):
+    delays = (.05, .1, .2)
+    for attempt in range(4):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 3:
+                raise
+            time.sleep(delays[attempt])
 
 
 def encode(value):
@@ -81,10 +95,19 @@ def session_guard(runtime):
 
 
 def save_session(runtime, deliveries=None):
+    try:
+        return _save_session(runtime, deliveries)
+    except SessionSaveError:
+        raise
+    except OSError as error:
+        raise SessionSaveError("会话保存失败，已暂停推进。请保留当前页面并稍后重试保存。") from error
+
+
+def _save_session(runtime, deliveries=None):
     with session_guard(runtime):
         workflow = runtime.workflow
         data = {key: getattr(workflow, key) for key in ("conversations", "messages", "runs", "chat_cursor",
-            "private_sources", "artifact_scopes", "internal_message_ids", "pending_effect")}
+            "private_sources", "artifact_scopes", "internal_message_ids", "pending_effect", "retry_effect", "retry_spec")}
         revision = getattr(runtime, "revision", 0) + 1
         payload = {"version": 1, "revision": revision, "group_id": runtime.group_id,
                    "names": getattr(runtime, "display_names", {r.agent_id:r.role for r in runtime.pack.roles}),
@@ -94,9 +117,14 @@ def save_session(runtime, deliveries=None):
         temporary = runtime.root / (".session-" + uuid4().hex)
         try:
             temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(temporary, runtime.root / "session.json")
+            replace_snapshot(temporary, runtime.root / "session.json")
+        except OSError as error:
+            raise SessionSaveError("会话保存失败，已暂停推进。最新状态仍在当前页面内存中，请勿关闭页面，稍后点击重试保存。") from error
         finally:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
         runtime.revision = revision
         runtime.deliveries = payload["deliveries"]
 
@@ -138,6 +166,8 @@ def load_session(root):
         workflow._wait(run, run.steps[effect.subtask_id], run.group_id,
             "上次操作执行中断，结果尚未确认。请先核查已有文件或外部状态，再说明下一步；系统不会自动重做。")
         workflow.pending_effect = None
+        workflow.retry_effect = None
+        workflow.retry_spec = None
     for run in workflow.runs.values():
         if run.status not in FINISHED_TASKS:
             run.status = "waiting_for_user" if run.waiting else "running"

@@ -16,6 +16,7 @@ from workflow.intake import message_text, interpret_message
 from workflow.records import save_run, run_json
 from workflow.runtime import FINISHED_TASKS
 from workflow.sessions import save_session, load_session, list_sessions, session_guard
+from workflow.errors import SessionSaveError
 
 
 STATES = {"running": "进行中", "waiting_for_user": "等待用户回复", "completed": "已结束",
@@ -44,7 +45,7 @@ def accept_message(payload):
                      if q.conversation_id == chat_id and q.kind == "clarification"]
         if len(questions) == 1:
             reply(runtime, questions[0], "answer", text)
-            return
+            return True
         if chat != "group":
             workflow.send_message(chat_id, USER, text)
             workflow.advance_chat(chat_id, USER)
@@ -86,7 +87,7 @@ def accept_message(payload):
 def composer():
     payload = st.chat_input("发送消息，或添加.md/.txt文件", key="message",
         accept_file="multiple", file_type=["md", "txt"], max_upload_size=1,
-        disabled=st.session_state.auto_run)
+        disabled=st.session_state.auto_run or bool(st.session_state.get("save_error")))
     if payload is not None:
         try:
             with st.spinner("正在处理消息…"):
@@ -97,8 +98,12 @@ def composer():
                         persist(st.session_state.runtime)
                 else:
                     with session_guard(runtime):
-                        accept_message(payload)
-                        persist(runtime)
+                        saved = accept_message(payload)
+                        if not saved:
+                            persist(runtime)
+            st.rerun()
+        except SessionSaveError as error:
+            pause_for_save(error)
             st.rerun()
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             st.error(f"本次消息未能处理：{error}。可以修改后重新发送。")
@@ -108,7 +113,6 @@ def receive_update(runtime, update):
     """接收workflow/engine.py返回的update，保存run并更新页面状态。"""
     st.session_state.active_task = update
     run = runtime.workflow.get_run(update.task_id)
-    save_run(runtime.root, run)
     if update.status in FINISHED_TASKS:
         st.session_state.auto_run = False
         if update.task_id not in st.session_state.completed:
@@ -116,26 +120,54 @@ def receive_update(runtime, update):
                 f"{STATES[run.status]}：{run.summary or run.error or '请查看执行记录。'}", run.task_id)
             st.session_state.deliveries[delivery.message_id] = run.task_id
             st.session_state.completed.add(update.task_id)
-            save_run(runtime.root, runtime.workflow.get_run(update.task_id))
+
     elif update.status == "waiting_for_user":
         st.session_state.auto_run = False
+    try:
+        save_run(runtime.root, runtime.workflow.get_run(update.task_id))
+    except OSError:
+        st.session_state.record_warning = "运行记录导出暂未更新；会话仍由独立快照保存。"
 
 
 def reply(runtime, question, kind, text=None):
     """将用户回复交给workflow/engine.py:submit_reply，再由原Agent继续处理。"""
+    try:
+        with session_guard(runtime):
+            update = runtime.workflow.submit_reply(HumanReply(question.task_id, question.request_id,
+                question.conversation_id, USER, kind, text))
+            if kind != "answer":
+                runtime.workflow.send_message(question.conversation_id, USER,
+                    {"approve": "批准本次操作", "reject": "拒绝本次操作", "cancel": "取消本次询问"}[kind], question.task_id)
+            receive_update(runtime, update)
+            persist(runtime)
+        st.session_state.auto_run = update.status == "running"
+    except SessionSaveError as error:
+        pause_for_save(error)
+
+
+def pause_for_save(error):
+    st.session_state.auto_run = False
+    st.session_state.save_error = str(error)
+    runtime = st.session_state.get("runtime")
+    if runtime and runtime.workflow.runs:
+        st.session_state.active_task = runtime.workflow._update(next(reversed(runtime.workflow.runs)), USER)
+
+
+def retry_save_only():
+    """只保存当前内存，不调用模型、工具或推进任务。"""
+    runtime = st.session_state.runtime
     with session_guard(runtime):
-        update = runtime.workflow.submit_reply(HumanReply(question.task_id, question.request_id,
-            question.conversation_id, USER, kind, text))
+        update = st.session_state.active_task
+        if update and runtime.workflow.runs[update.task_id].status in FINISHED_TASKS:
+            receive_update(runtime, runtime.workflow._update(update.task_id, USER))
         persist(runtime)
-    if kind != "answer":
-        runtime.workflow.send_message(question.conversation_id, USER,
-            {"approve": "批准本次操作", "reject": "拒绝本次操作", "cancel": "取消本次询问"}[kind], question.task_id)
-    receive_update(runtime, update)
-    st.session_state.auto_run = update.status == "running"
-    persist(runtime)
+    st.session_state.pop("save_error", None)
+    st.session_state.auto_run = False
 
 
 def pending_requests(runtime, chat_id):
+    if st.session_state.get("save_error"):
+        return
     update = st.session_state.active_task
     if not update:
         return
@@ -311,6 +343,16 @@ def show_run(runtime, task_id):
 def main():
     st.set_page_config(page_title="多Agent协作平台", layout="wide")
     initialize_state()
+    if st.session_state.get("save_error"):
+        st.warning(st.session_state.save_error)
+        if st.button("重试保存"):
+            try:
+                retry_save_only()
+                st.rerun()
+            except (OSError, RuntimeError, ValueError) as error:
+                st.error(f"暂时无法保存：{error}")
+    if st.session_state.get("record_warning"):
+        st.caption(st.session_state.record_warning)
     if st.session_state.get("run_error"):
         st.error(st.session_state.run_error)
     with st.sidebar:
@@ -318,7 +360,7 @@ def main():
         if sessions:
             selected = st.selectbox("保存的会话", range(len(sessions)),
                 format_func=lambda i: sessions[i][1] + " · " + sessions[i][0].name[-8:])
-            if st.button("打开会话"):
+            if st.button("打开会话", disabled=bool(st.session_state.get("save_error"))):
                 try:
                     runtime = load_session(sessions[selected][0])
                     st.session_state.runtime = runtime
@@ -329,6 +371,9 @@ def main():
                     st.session_state.completed = {key for key, run in runtime.workflow.runs.items() if run.status in FINISHED_TASKS}
                     st.session_state.active_task = runtime.workflow._update(next(reversed(runtime.workflow.runs)), USER) if runtime.workflow.runs else None
                     persist(runtime)
+                    st.rerun()
+                except SessionSaveError as error:
+                    pause_for_save(error)
                     st.rerun()
                 except (OSError, ValueError, KeyError, RuntimeError) as error:
                     st.error(f"会话打开失败：{error}")
@@ -353,7 +398,7 @@ def main():
             for name, value in runtime.capabilities.items():
                 st.write(f"**{name}**：{value}")
             st.caption("会话自动保存。重新打开后可在左侧选择历史会话；运行中断的操作需要核查，系统不会自动重做。")
-        if st.button("新建团队"):
+        if st.button("新建团队", disabled=bool(st.session_state.get("save_error"))):
             for key in list(st.session_state):
                 del st.session_state[key]
             st.rerun()
@@ -372,7 +417,7 @@ def main():
         st.write(f"当前任务：{STATES[update.status]}")
         if update.status == "running":
             columns = st.columns(2)
-            if columns[0].button("继续执行", disabled=st.session_state.auto_run):
+            if columns[0].button("继续执行", disabled=st.session_state.auto_run or bool(st.session_state.get("save_error"))):
                 st.session_state.auto_run = True
             if columns[1].button("暂停自动推进", disabled=not st.session_state.auto_run):
                 st.session_state.auto_run = False
@@ -387,8 +432,6 @@ def main():
         task_id = st.session_state.active_task.task_id
         with st.status("后端正在执行…", expanded=True) as status:
             def progress(run):
-                save_run(runtime.root, run)
-                persist(runtime)
                 if run.tool_records:
                     latest = run.tool_records[-1]
                     status.update(label=f"{names.get(latest.request.agent_id, latest.request.agent_id)}正在处理 · {dict(succeeded='成功', failed='失败', denied='未批准', unknown='待核查').get(latest.result.status, latest.result.status)}")
@@ -398,6 +441,8 @@ def main():
                     workflow.on_checkpoint = lambda: persist(runtime)
                     receive_update(runtime, workflow.run_until_blocked(task_id, USER))
                     persist(runtime)
+            except SessionSaveError as error:
+                pause_for_save(error)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 st.session_state.auto_run = False
                 st.session_state.run_error = f"推进失败：{error}"

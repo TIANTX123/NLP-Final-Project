@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import http.client
 import os
 import urllib.error
 import urllib.request
@@ -125,6 +126,9 @@ class DeepSeekClient:
         except (TimeoutError, ConnectionError) as exc:
             # socket读取超时不一定包装为URLError，统一交给B的有限重试。
             raise LLMError("DeepSeek请求超时或连接中断，请重试。") from exc
+        except http.client.HTTPException as exc:
+            # 半截响应不可解析成动作；统一交给AgentService有限重试整个请求。
+            raise LLMError("DeepSeek响应接收中断，未获得完整结果，请重试。") from exc
         except json.JSONDecodeError as exc:
             raise LLMError(f"DeepSeek 响应不是合法 JSON: {exc}") from exc
 

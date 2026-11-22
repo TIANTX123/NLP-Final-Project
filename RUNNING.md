@@ -115,3 +115,14 @@ The test commands above run module and UI checks. UI tests use a deterministic d
 The legacy demo remains under `demo/streamlit_app.py`; production does not import it.
 
 Production UI: compact text attachments, internal context hidden from chat, delivery files anchored to their original messages, top download buttons, and separate preview/source/info tabs. Team-internal ordinary artifact copies are automatically allowed by backend policy; unknown or private-source artifacts require confirmation and invalid recipients remain denied. No semantic privacy guarantee is implied. Use run_app.py for browser startup; NLP_PROJECT_PYTHON can select a local interpreter.
+
+
+## 网络与保存故障处理
+
+DeepSeek响应接收不完整（包括IncompleteRead）会转换为可控网络错误，丢弃残缺内容，并由原有决策服务最多重试一次。不会执行半截响应中的动作。
+
+会话仍使用JSON。Windows替换失败时，仅对winerror 5/32/33做50、100、200毫秒的短暂重试。写入失败不覆盖旧快照，也不增加版本号。工具操作前后的关键保存保留；只读操作省去执行前保存；界面进度刷新不再反复保存完整快照，普通决策按批保存。
+
+若仍保存失败，页面暂停并保留内存状态，请勿关闭。点击“重试保存”仅保存，不调用模型或工具；保存成功后仍暂停，可再点击“继续执行”。执行前保存失败的原请求会保留，继续时复核工具定义；执行后保存失败保留已记录结果，不重复执行。运行记录导出暂时失败会提示，核心会话快照独立保存。
+
+Network response truncation is discarded and converted to a controlled LLM error, using the existing bounded retry. JSON snapshot replacement retries only Windows errors 5/32/33 with 50/100/200ms delays. UI-only updates no longer save redundant snapshots. Failed saves retain memory and the previous disk snapshot; Retry Save performs no model or tool calls. Continue remains a separate action. Pre/post-tool failures do not mark the task failed or replay a completed tool. Read-only actions skip the pre-execution snapshot.
