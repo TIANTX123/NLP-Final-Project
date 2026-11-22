@@ -114,7 +114,7 @@ class GitPolicyTests(unittest.TestCase):
         upgraded = FileLocalTools(self.root, ("writer",), git_runner=self.runner)
         self.assertEqual(upgraded.workspace_for("writer").read_artifact(ref.artifact_id), b"preserved")
         with upgraded._storage.transaction() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_concurrent_lock_creation_and_exclusion(self):
         other = FileLocalTools(self.root, ("writer",), git_runner=self.runner).workspace_for("writer")

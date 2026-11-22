@@ -4,8 +4,11 @@
 已增加真实 Docker Python 脚本运行与测试，以及独立经验的持久化、提取和相关性检索。
 可选的独立 Git 后端支持离线真实提交、清单核验和重启恢复；显式配置远端后，支持
 固定 HTTPS 目标的受限推送、认证与不确定结果核查。已在内部 HTTPS 测试远端验收，
-正式 A/D 接入和真实 GitHub 验收仍待完成。Python 沙箱继续断网，不接触 Git 卷或凭据。
+新增 `GitToolsAdapter` 对齐 D 的 Git 工具与持久批准记录，见 [Git 接口与授权适配](GIT_ADAPTER.md)。
+正式 A 仍需接入认证后的批准钩子与界面；真实 GitHub 验收待完成。Python 沙箱继续断网。
 现有 `workspace.py`、`memory.py` 和 `contracts.py` 的协议没有修改。
+可选 `DockerAppRunner` 提供持续应用、本机 URL、持久业务数据与数据快照导出，见
+[应用运行与持久数据交接](APPLICATIONS.md)。它独立于限时脚本通道，默认不启用。
 
 整体组装、界面接入、任务路径及真实 Git 缺口见 [联调交接说明](INTEGRATION.md)。
 提交范围、环境复现和源码上传步骤见 [C 交付清单](DELIVERY.md)；
@@ -18,8 +21,9 @@
 
 ## 初始化与运行环境
 
-Python 3.10+，当前文件访问实现面向 macOS/Linux 的 POSIX 文件系统，仅使用标准库。
-原生 Windows 暂不支持本实现的目录句柄访问方式，可在 Linux 环境运行。
+Python 3.10+，仅使用标准库。macOS/Linux 保留 POSIX 目录句柄实现；本地新增 Windows
+宿主适配，使用 Win32 目录句柄、重解析点检查、字节范围锁和 Job Object。
+**Windows 适配代码已经加入，尚未在 Windows 实机验收，不能当作已验证的平台支持。**
 传入专用且可信的存储根目录，不要把项目源码目录当成 Agent 工作目录。
 执行脚本另外需要可用的 Docker 服务及预先下载的官方 Python 镜像：
 
@@ -38,7 +42,8 @@ local = FileLocalTools(
 )
 ```
 
-省略 `runner` 时仅提供文件工具，不调用 Docker。配置 runner 时仍是惰性启动，
+同时省略 `runner`、`git_runner`、`app_runner` 时仅提供文件工具，不调用 Docker。
+配置 runner 时仍是惰性启动，
 首次执行解析本地镜像的内容 ID，后续固定使用该 ID；也可以直接配置镜像 digest。
 程序不自动下载镜像、不启动 Docker Desktop，也不会失败后退回宿主机执行。
 
@@ -47,25 +52,76 @@ local = FileLocalTools(
 A 必须校验任务参与者、会话权限及 `ToolRequest.agent_id`，再调用 C。
 C 复核文件归属、接收方白名单、路径及参数，但不掌握 A 的完整会话状态。
 
+### Windows 宿主适配与待验收步骤
+
+本阶段目标环境为 Windows 10/11、64 位 Python 3.10+、当前用户专用的本地 NTFS 目录。
+文件与记忆无需 Docker；脚本和 Git 需要 Docker Desktop 的 **Linux 容器**模式及已准备
+好的 Python/Git 镜像，不支持把这些 Linux 镜像当作 Windows 容器运行。
+
+- 包导出按需加载。只导入 `memory.py`、`workspace.py` 不会加载执行后端；宿主 Git 的
+  `fcntl` 只在 POSIX 锁分支导入。Linux 容器里的 `fcntl` 不需要删除。
+- Windows 逐级打开父目录，在文件操作期间禁止删除或改名；检查文件句柄，拒绝所有
+  重解析点（包含 junction）、硬链接和特殊文件。仍保留不可变产物与 Agent 权限校验。
+- Windows Git 锁使用 `msvcrt` 字节范围锁；同一任务跨进程串行，超时不绕过锁。
+- 宿主管道改用有界线程读写，避免 Windows 的 selectors 管道限制；Windows 用 Job
+  Object 清理 Docker CLI 进程树，POSIX 使用进程组。容器仍由 Docker 单独确认清理。
+- 所有平台统一拒绝 Windows 设备保留名、ADS 冒号、尾随点/空格及不兼容字符。
+  工具路径继续使用 `/` 分隔的相对路径；中文 UTF-8 文件名可以使用。
+
+在项目根目录的 PowerShell 运行：
+
+```powershell
+# 包含 5 项必须在 Windows 实际执行的文件/目录安全检查
+py -3 -B -m unittest discover -s tests -p test_platform_compat.py -v
+
+# 先准备镜像；再执行全量检查
+docker pull python:3.12-slim
+docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local_tools
+docker build --pull=false -f local_tools/Dockerfile.app -t nlp-c-app:local local_tools
+$env:NLP_C_DOCKER_TESTS = '1'
+$env:NLP_C_GIT_TESTS = '1'
+$env:NLP_C_APP_TESTS = '1'
+py -3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+原有全量测试包含符号链接用例，需要 Windows 开发者模式或创建符号链接的权限；新增
+junction 检查不依赖符号链接特权。缺少这些前提时，应保留失败/未验收记录。
+在 macOS/Linux 上那 5 项原生 Windows 用例会明确 skipped，不能把跳过计为验证通过。
+实际 Windows 验收还要确认 Docker、中文路径、并发锁与超时清理；目前不承诺 SMB、
+云同步目录、FAT/exFAT 或 32 位 Python 的行为。
+
+Windows 实现依据：[CreateFileW 的共享与重解析点标志](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)、
+[msvcrt 字节范围锁](https://docs.python.org/3/library/msvcrt.html)、
+[Job Object 进程归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)。
+
 ## 已实现工具
 
-所有工具参数使用字符串，未标注可选的字段均必填，不接受额外字段。
-完整 schema 由 `list_tools()` 返回；脚本工具只在配置执行后端时公布。
-工具仅操作已授权文件/断网容器，`requires_approval=False`；联网或推送不在这些工具中。
+除 `limit` 为整数、`files` 为字符串数组外，工具参数使用字符串。
+未标注可选的字段均必填，不接受额外字段。
+完整 schema 由 `list_tools()` 返回；脚本工具、应用工具仅在配置各自后端时公布。
+工具的 `requires_approval=False`；应用只发布本机 URL，应用主动连接受到限制。
+Git 的远端发布仍通过单独的可信 A/D 审批通道，不在这些工具中。
 
 | 工具 | 参数 | 成功结果 |
 | --- | --- | --- |
 | `create_file` | `path`, `text` | 新产物，文件存在时报错 |
 | `read_file` | `path` | `data.text` |
+| `list_files` | `prefix`；可选 `after`, `limit` | `data.entries` 和 `data.next_after`；逐层、分页查看本 Agent 目录 |
 | `update_file` | `path`, `text` | 新版本产物，文件不存在时报错 |
 | `delete_file` | `path` | 删除工作文件，保留产物快照 |
 | `read_artifact` | `artifact_id` | `data.text`，只允许当前 Agent 拥有的产物 |
+| `reuse_artifact` | `artifact_id`, `path` | 本任务的新产物副本；`data.source_artifact_id` 保留来源编号 |
 | `share_artifact` | `artifact_id`, `receiver` | 接收方拥有的新产物和独立文件副本 |
 | `inspect_input` | `path` | 行数、空行数、字节数、空白和大写检测 |
-| `test_script` | `script`, `path`；可选 `test_file` | 实际退出码、日志、测试运行/通过/失败/错误/跳过数量 |
-| `run_script` | `script`, `path`；可选 `mode`, `output` | 实际退出码、日志和指定输出的产物引用 |
+| `test_script` | `script`, `path`；可选 `test_file`, `files` | 实际退出码、日志、测试运行/通过/失败/错误/跳过数量 |
+| `run_script` | `script`, `path`；可选 `mode`, `output`, `files` | 实际退出码、日志和指定输出的产物引用 |
+| `start_app` | `app_id`, `script`；可选 `files` | 持续应用状态、本机 URL、数据保留状态 |
+| `app_status` | `app_id` | 当前运行状态及最新 URL |
+| `stop_app` | `app_id` | 停止服务，保留业务数据 |
+| `export_app_data` | `app_id`, `path`, `output` | 从已停止的应用导出 JSON/CSV 或 SQLite 表快照为本任务产物 |
 
-`path` 使用相对 POSIX 路径，例如 `notes/report.md`。支持 `.md`、`.txt`、`.py`，
+工作文件 `path` 使用相对 POSIX 路径，例如 `notes/report.md`，支持 `.md`、`.txt`、`.html`、
+`.py`、`.json`、`.csv`；`export_app_data.path` 则相对应用 `/data`，允许 `.sqlite3` 转 JSON。
 内容为 UTF-8；单文件大小默认最多 2 MiB，可由可信组装代码配置。
 路径中的绝对路径、空段、`.`、`..`、反斜杠、控制字符及冒号被拒绝。
 符号链接、硬链接、目录文件和其他特殊文件不能通过文件工具读写。
@@ -100,6 +156,51 @@ result = local.execute(request)
 或避免并发修改同一路径。接口 `workspace_for(agent_id)` 没有任务参数，C 不隐式
 切换“当前任务”。容器执行使用输入快照，不持有 SQLite 写锁，其他 Agent 可继续工作。
 导入脚本输出前会再次核对该路径内容；若与运行开始时不同，则拒绝覆盖较新的工作。
+
+## 连续任务：发现、读取与复用历史文件
+
+同一场景需要 A 继续使用相同运行根目录及稳定 Agent ID；不同授权域使用独立服务目录。
+`list_files` 只列出调用者自己的一个目录，不递归读入文件正文，也不受执行快照的 128 文件
+限制。`prefix=""` 表示根目录；其他值如 `tasks`、`tasks/task-1`，不带尾随 `/`。
+`limit` 默认 50、最大 100。每页按名称排序；将返回的 `next_after` 原样作为下一页 `after`，
+直到其为 `null`。每页使用新的 action_id；重复 action_id 返回当时的结果。
+
+目录条目为 `{"path": "tasks/task-1", "kind": "directory"}`。文件条目包含 `path`、
+`kind="file"`、`size_bytes`、`media_type`、`latest_artifact_id`、`source_task_id`。
+后两个字段指向最近保存的不可变快照；D 经 `write_file` 保存的快照可能没有源任务编号。
+列表不显示已删除的工作文件，但已知 artifact_id 仍可经 `read_artifact` 读取。
+并发修改时分页不是冻结的全目录视图；读取工作文件用 `read_file`，核查不可变版本用
+`read_artifact`。存储操作为 unknown 时，不应仅凭列表认定磁盘与快照内容完全一致。
+
+Task2 可先用 `list_files` 找到 Task1 路径，再按需读取；需要把历史成果作为 Task2 的正式
+交付时，调用 `reuse_artifact(artifact_id, path="tasks/task-2/report.html")`。它只接受
+本 Agent 拥有的快照，保留扩展名和原始字节，新路径不能已存在；返回新 ArtifactRef，
+记录源编号并绑定本次 request.task_id。Task2 的 Finish/TaskRun 使用这个新引用，终态仍须
+由 A finalize；不能直接拿 Task1 引用绕过本任务的成功工具记录。
+跨 Agent 先由所有者 `share_artifact`，接收者再按交接返回的新引用读取或复用。
+
+HTML 按 UTF-8 保存、共享、复用、脚本输出、Git 候选与交付证据处理，MIME 为 `text/html`。
+C 不在宿主执行 HTML。A 的界面需要提供下载或隔离预览；当前改动不接入 UI，也不证明
+幻灯片内容和翻页效果已达到任务验收标准。独立 `.css/.js` 文件尚未开放，可用单文件 HTML
+内嵌样式和脚本。共享协议中的旧格式说明未改签名，新增格式按最新需求及 ToolSpec 接入。
+
+## 执行快照范围
+
+`script` 位于 `tasks/<key>/...` 时，默认仅打包该任务目录，保留完整相对路径，并加入明确
+指定的 `path`、`test_file` 和已存在的 `output`。其他任务和未指定的 handoffs 文件不会自动
+进入容器。旧式根目录脚本仍沿用整个 Agent 工作空间的快照行为。
+
+`run_script` / `test_script` 可传 `files: ["handoffs/xxx/helper.py", ...]` 精确选择依赖；
+一旦提供此字段，自动目录打包被替换，仅加入该数组及上述必需文件。`files: []` 表示只带
+必需文件。数组最多 128 个不重复路径；最终合并后仍受 128 个文件、8 MiB、单文件大小、
+UTF-8 和链接拒绝限制，不会因显式选择而放宽限制。依赖未列入时不能在容器内访问。
+`clean` / 自定义测试支持导入脚本同目录的 Python 模块；工作目录仍是 `/workspace`，
+读数据使用完整相对路径。通用 `run_command` 采用同样的脚本任务目录范围，协议没有
+`files` 参数；它的跨任务依赖应先显式复制到脚本任务目录，或改用上述脚本工具。
+
+已保存代码/文档可跨任务读取与复用。应用持续运行、URL 和业务持久数据使用独立的
+[应用通道](APPLICATIONS.md)，不是 `run_script` 的隐式回写；预约/取消记录仍须 B 的
+应用代码写入 DATA_DIR，C 不会从未记录的事件中自动还原业务数据。
 
 ## 脚本入口与真实测试
 
@@ -165,7 +266,7 @@ result = local.execute(ToolRequest(
 容器使用 `nlp-c-<随机编号>` 名称和 `nlp.c.sandbox=true` 标签，便于排查。
 
 容器使用默认 seccomp 配置。它是课程项目的进程隔离方案，不承诺抵御内核/容器运行时漏洞。
-当前文件存取仍要求 macOS/Linux；Docker 自身支持更多平台不代表 C 文件服务已移植到 Windows。
+Windows 宿主文件、锁和进程适配见前文；Docker 的跨平台能力不能替代 Windows 实机验收。
 
 ## 产物交接
 
@@ -194,6 +295,11 @@ shell、Python `-c` / `-m`、任意宿主机程序被拒绝。Git 默认禁用�
 下面两种离线命令；额外提供可信远端配置后，才开放受限 push / ls-remote。
 
 ## 离线 Git：DockerGitRunner
+
+模型工具接入请使用 `external = c.external_tools(d_external_tools)`，将其注入 A 原
+`external_tools` 参数，并接入 [两个可信授权入口](GIT_ADAPTER.md#组装与两个可信授权入口)。
+下列示例是底层可信通道，不能代替用户批准核验。适配器使用不可变 artifact 提交，
+公开参数及恢复规则见 GIT_ADAPTER；不需要 D 执行独立 `git add`。
 
 先在项目根目录显式构建镜像。构建时安装 Git 需要网络，运行时离线 Git 操作始终断网。
 从上一阶段升级时需重新构建镜像，以包含只读的凭据读取程序。
@@ -224,8 +330,8 @@ head = workspace.run_command(
 ```
 
 这是受限调用协议，不是任意 Git CLI 转发。`-C` 只能为 `tasks/<task_key>`；task_key 为
-1–128 个字母、数字、下划线或短横线，首字符为字母或数字。A/D 负责统一从原 task_id
-映射，不合格式的编号可统一使用其完整 SHA-256。C 不掌握请求的 task_id 或审批记录。
+1–128 个字母、数字、下划线或短横线，首字符为字母或数字。GitToolsAdapter 对所有 task_id
+统一使用 `task-` 加完整 UTF-8 SHA-256；原始底层调用自身不掌握 ToolRequest 或审批记录。
 
 - `commit` 显式选择 1–120 个不同文件，路径相对任务目录；沿用单文件限制，总计最多
   8 MiB。提交信息为非空单行 UTF-8，最多 4096 字节。每任务最多保留 32 个候选。
@@ -311,9 +417,10 @@ TLS 证书与主机名校验保持开启，可由可信部署提供 `ca_certific
 属于应用限制，不等同于网络层单域名出口策略。测试使用不开放宿主机端口的内部 Docker
 网络及临时 HTTPS bare 仓库，实际走与生产相同的认证、TLS 和 Git 传输路径，没有 file:// 后门。
 
-**审批仍由 A/D 负责**：当前接口没有 action_id 或批准凭据，C 无法独立确认用户是否批准。
-D 须将批准中的 URL、ref、完整提交及文件摘要与实际配置和候选核对后再调用 C。
-`tests/test_git_remote.py` 的测试 D 适配器演示了该绑定，不是正式 D 实现。
+**A 负责真实用户认证**：底层 run_command 没有 action_id 或批准凭据。新增 GitToolsAdapter
+在 ToolRequest 层保存和核对完整目标、清单及批准记录；必须由 A 接入 prepare_approval/
+record_reply，原始 workspace 不应暴露给模型。实际适配器和接入测试见 GIT_ADAPTER，
+`tests/test_git_remote.py` 原测试适配器仅用于旧后端测试。
 
 ## A / 组装入口必须显式登记最终交付
 
@@ -413,7 +520,8 @@ D 仍需独立核验实际产物。
 ### 持久化与故障
 
 与文件服务共用 `state.sqlite3`，新增 memories、memory_terms、memory_evidence、memory_learning 表。
-存储版本支持从 1/2/3 事务性升级到 4（2 加入记忆，3 加入 Git 状态，4 加入发布记录），保留已有文件快照、
+存储版本支持从 1/2/3/4/5 事务性升级到 6（2 加入记忆，3 加入 Git 状态，4 加入发布记录，
+5 加入应用登记，6 加入 Git 适配候选与批准记录），保留已有文件快照、
 操作记录和交付记录；新旧版本 C 代码
 不应同时操作已经升级的目录。学习与索引写入同一事务，多实例重复提交不会重复插入。
 SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方式，便于单独记录
@@ -423,8 +531,10 @@ SQLite 运行错误转换为 `OSError`，符合 A 现有的记忆异常处理方
 
 ```text
 runs/c/
-├── state.sqlite3                # 快照、执行/交付、记忆、Git 卷绑定与冻结候选
+├── state.sqlite3                # 快照、执行/交付、记忆、Git 与应用资源登记
 ├── git-locks/                   # 启用 Git 时的跨进程任务锁
+├── git-adapter-locks/           # GitToolsAdapter 请求与授权执行锁
+├── app-locks/                   # 启用应用时的跨进程生命周期锁
 └── workspaces/
     └── <agent_id 的 SHA-256>/   # 真实可修改文件
 ```
@@ -434,6 +544,7 @@ runs/c/
 Python 容器仅取得当前 Agent 的文件副本，不挂载宿主机目录；Git 容器另挂载任务专用卷。
 真实 Git 对象保存在 Docker 卷内，不在源码目录的 `.git` 中。备份 Git 运行状态需同时
 保存 SQLite 和登记的 Docker 卷；不要只删其中一端。测试仅清理本次创建的临时卷。
+应用数据另在自己的 Docker 卷中，启动、停止、重启和备份要求见 APPLICATIONS.md。
 本实现不对同一操作系统账号直接篡改运行目录提供防护。
 快照和执行记录目前保留，不自动回收；大规模长期运行的配额/归档策略尚未实现。
 
@@ -454,8 +565,11 @@ NLP_C_DOCKER_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_docker_in
 # 先构建 Git 镜像，再运行离线及内部 HTTPS Git 测试
 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_git_*.py' -v
 
-# 所有检查，包括两类真实容器测试及 C 联调
-NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+# 先构建应用镜像，再运行持续应用与预约数据测试
+NLP_C_APP_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_app_integration.py' -v
+
+# 所有检查，包括脚本、Git/HTTPS、持续应用和 C 联调
+NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 NLP_C_APP_TESTS=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 显式开启后，缺少 Docker/镜像会令测试失败，不会被当成跳过或成功。
@@ -476,4 +590,7 @@ NLP_C_DOCKER_TESTS=1 NLP_C_GIT_TESTS=1 python3 -B -m unittest discover -s tests 
 卷持久化、丢失应答/容器中断后的冻结内容恢复、损坏拒绝、网络/宿主机隔离及 hooks 禁用。
 远端测试覆盖真实认证推送、固定旧候选、重复核查、已有/竞争分支、远端漂移、断连和真实
 超时、凭据/TLS/重定向限制，以及原 DemoWorkflow 的批准、拒绝与重复答复处理。
-其中 A/B 仍为演示实现、D 为测试适配器；正式模型与正式部署的联调不由这些测试代替。
+旧远端测试中 A/B 仍为演示实现、D 为测试适配器。新增 test_git_adapter_integration.py
+验证本次实际 C 适配器，并可设置 NLP_C_D_BRANCH_TESTS=1 加载本地固定 dev-d 提交验证委托。
+第 4 阶段全部开关启用后共 198 项：193 通过、5 项 Windows 原生跳过、无失败；正式模型、
+UI 与部署的联调不由这些测试代替，复现步骤见 GIT_ADAPTER。

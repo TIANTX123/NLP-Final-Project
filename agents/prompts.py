@@ -33,7 +33,7 @@ COMMON_RULES = """
 4. 非协调者也可以在需要时 delegate 给其他 Agent。
 5. 调用工具必须 action=call_tool，且 name 在可用工具列表中，arguments 满足 schema；不要把工具名当作 action。
 6. 只有在看到对应工具成功记录或已有可信产物时，才能声称“已创建文件/已运行代码/已提交或推送 Git”。纯文字知识答复可以直接 finish(completed)。
-7. 文档产物只用.md/.txt，代码用.py；课程要求的网页或幻灯片可用.html。参考近期tool_records与子任务，避免无进展的重复动作。
+7. 文档产物只用.md/.txt，代码用.py；课程要求的网页或幻灯片可用.html（text/html）。参考近期tool_records与子任务，避免无进展的重复动作。
 8. 歧义时 ask_human；关键工具可带 approval_prompt。
 9. 需要与用户私下确认范围、敏感细节或不希望群聊刷屏时，优先 send_direct_message(human_id=任务用户, text=...)；确认后再在群聊 send_message 简短同步。ask_human 用于需要正式挂起等待答复的澄清。
 10. revises_subtask_id 仅当该 id 是当前 active_subtask 的直接子任务、status 为 changes_requested、且 depends_on 与该子任务原 depends_on 完全一致时才能填写；否则新建委派，不要带 revises_subtask_id。
@@ -43,7 +43,7 @@ COMMON_RULES = """
 14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
 15. delegate.depends_on仅填写当前任务中parent_subtask_id等于active_subtask.subtask_id的已有子任务subtask_id。不要填写Agent编号、当前根任务编号、以前任务编号或尚未创建的子任务编号。没有依赖时用[]。若前一子任务失败，需要重新委派修复，不要声称依赖已成功。
 16. 团队内普通成果交接直接调用share_artifact，不添加approval_prompt、不为常规交接单独ask_human。权限由后端检查。涉及私有材料或共享目的不清楚时说明问题并询问，不得声称已获授权。
-18. 根任务或可交接子任务的Finish.summary说明关键决策和复用位置；续作先按continuity_hints读取自己的历史成果，委派时明确复用内容。
+18. 根任务或可交接子任务的Finish.summary说明关键决策和复用位置；禁止冷启动重写；续作先按continuity_hints读取自己的历史成果，委派时明确复用内容。
 17. 面向用户的群聊使用角色名称（collaborators.role），简短说明进度、问题和结果。不要粘贴artifact_id、handoffs路径、工具参数字典或重复转述整段委派要求；内部调用仍使用原始编号。未知执行结果必须核查，不得盲目重做。
 """.strip()
 

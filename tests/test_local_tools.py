@@ -150,8 +150,11 @@ class FileToolsTests(unittest.TestCase):
         outside = Path(self.temp.name) / "outside.txt"
         outside.write_text("protected")
         os.link(outside, self.directory() / "linked.txt")
-        os.mkfifo(self.directory() / "pipe.txt")
-        for path in ("linked.txt", "pipe.txt"):
+        paths = ["linked.txt"]
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.directory() / "pipe.txt")
+            paths.append("pipe.txt")
+        for path in paths:
             self.assertEqual(self.call("read_file", {"path": path}).status, "denied")
             self.assertEqual(self.call("update_file", {"path": path, "text": "bad"}).status, "denied")
         self.assertEqual(outside.read_text(), "protected")

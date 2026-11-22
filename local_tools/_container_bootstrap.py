@@ -14,6 +14,7 @@ WORKER = r'''
 import json, pathlib, runpy, sys, types, unittest
 config = json.loads(sys.argv[1])
 sys.path.insert(0, "/workspace")
+sys.path.insert(0, str(pathlib.Path(config["script"]).parent.resolve()))
 if config["mode"] == "clean":
     clean = runpy.run_path(config["script"])["clean"]
     text = pathlib.Path(config["path"]).read_text(encoding="utf-8")

@@ -2,10 +2,7 @@
 
 import base64
 from contextlib import contextmanager
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+from local_tools._file_lock import resource_lock
 from hashlib import sha256
 import json
 import os
@@ -49,35 +46,11 @@ class GitService:
 
     @contextmanager
     def _lock(self, agent, task, deadline):
-        if fcntl is None:
-            raise OSError("当前Git沙箱需要Linux环境；Windows尚未启用Git发布。")
+        # Same identity, deadline and exclusion semantics; resource_lock selects
+        # Windows task_lock or POSIX flock without importing fcntl on Windows.
         name = sha256(_json([agent, task]).encode()).hexdigest() + ".lock"
-        directory = os.open(self._locks, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-            # Separate atomic creation from opening an existing file. On macOS,
-            # concurrent O_CREAT|O_NOFOLLOW opens can spuriously return ENOENT.
-            try:
-                fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
-            except FileExistsError:
-                fd = os.open(name, flags, dir_fd=directory)
-        finally:
-            os.close(directory)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise AccessDenied("Git 锁文件不是私有普通文件。")
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("等待任务 Git 锁超时。")
-                    time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        with resource_lock(self._locks, name, deadline):
             yield
-        finally:
-            os.close(fd)
 
     @staticmethod
     def _parse(argv):
@@ -120,7 +93,25 @@ class GitService:
         except sqlite3.Error:
             return CommandResult(None, "", "Git 持久化状态不可用；请核查后恢复。", False)
 
-    def _execute_locked(self, workspace, task, message, paths, deadline):
+    def commit_artifacts(self, workspace, task, selection, message, timeout):
+        """Trusted C adapter entry: freeze owned immutable bytes in the Git lock.
+
+        No mutable staging directory and no change to WorkspaceAccess's Protocol.
+        The model cannot call this method or supply a different workspace identity.
+        """
+        self.runner.validate_timeout(timeout)
+        task, message, paths = self._parse(("git", "-C", "tasks/" + task, "commit", "-m", message,
+                                           "--", *selection))
+        deadline = time.monotonic() + timeout
+        try:
+            with self._lock(workspace.agent_id, task, deadline):
+                return self._execute_locked(workspace, task, message, paths, deadline, selection)
+        except TimeoutError:
+            return CommandResult(None, "", "Git 候选冻结/执行超时，请核查后恢复。", True)
+        except sqlite3.Error:
+            return CommandResult(None, "", "Git 候选冻结/执行结果未确认，请核查后恢复。", False)
+
+    def _execute_locked(self, workspace, task, message, paths, deadline, source_artifacts=None):
         agent = workspace.agent_id
         with self.storage.transaction() as db:
             repo = db.execute("SELECT * FROM git_repositories WHERE agent_id=? AND task_key=?",
@@ -132,7 +123,13 @@ class GitService:
                 files = {}
                 total = 0
                 for path in paths:
-                    content = workspace._read_file(f"tasks/{task}/{path}")
+                    if source_artifacts is None:
+                        content = workspace._read_file(f"tasks/{task}/{path}")
+                    else:
+                        ref, content, _ = self.storage.artifact(db, source_artifacts[path])
+                        if ref.owner_agent_id != workspace.agent_id:
+                            raise AccessDenied("Git 只能提交当前 Agent 拥有的产物。")
+                        workspace._validate_content(content)
                     total += len(content)
                     if total > 8 * 1024 * 1024:
                         raise ValueError("Git 候选文件总量超过 8 MiB。")

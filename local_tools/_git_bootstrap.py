@@ -73,7 +73,7 @@ def decode_candidate(payload):
         if (not path or len(path) > 1024 or "\\" in path or ":" in path
                 or any(ord(c) < 32 or ord(c) == 127 for c in path)
                 or any(p in {"", ".", "..", ".git"} or len(p.encode()) > 240 for p in parts)
-                or PurePosixPath(path).suffix not in {".md", ".txt", ".py"} or path in files):
+                or PurePosixPath(path).suffix not in {".md", ".txt", ".py", ".html", ".json", ".csv"} or path in files):
             raise ValueError("无效的 Git 候选路径。")
         content = base64.b64decode(payload["contents"][path], validate=True)
         content.decode("utf-8")

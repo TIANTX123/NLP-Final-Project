@@ -16,7 +16,7 @@ class Storage:
             raise PermissionError("数据库不能是符号链接。")
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise ValueError(f"不支持的 C 存储版本：{version}")
             db.execute("""CREATE TABLE IF NOT EXISTS artifacts (
                 artifact_id TEXT PRIMARY KEY,
@@ -33,6 +33,7 @@ class Storage:
                 result_json TEXT,
                 PRIMARY KEY (task_id, action_id)
             )""")
+            db.execute("CREATE INDEX IF NOT EXISTS artifacts_owner_name ON artifacts(owner_agent_id, name)")
             db.execute("""CREATE TABLE IF NOT EXISTS publications (
                 task_id TEXT PRIMARY KEY,
                 manifest_json TEXT NOT NULL
@@ -101,7 +102,37 @@ class Storage:
                 PRIMARY KEY(agent_id, task_key),
                 FOREIGN KEY(agent_id, task_key) REFERENCES git_repositories(agent_id, task_key)
             )""")
-            db.execute("PRAGMA user_version = 4")
+            db.execute("""CREATE TABLE IF NOT EXISTS applications (
+                agent_id TEXT NOT NULL,
+                app_id TEXT NOT NULL,
+                resource_id TEXT NOT NULL UNIQUE,
+                image_id TEXT NOT NULL,
+                initialized INTEGER NOT NULL DEFAULT 0,
+                source_task_id TEXT NOT NULL,
+                spec_json TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                PRIMARY KEY(agent_id, app_id)
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS git_bridge_candidates (
+                agent_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                commit_id TEXT NOT NULL,
+                candidate_json TEXT NOT NULL,
+                target_json TEXT,
+                PRIMARY KEY(agent_id, task_id, commit_id)
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS git_approvals (
+                task_id TEXT NOT NULL,
+                action_id TEXT NOT NULL,
+                request_id TEXT NOT NULL UNIQUE,
+                request_json TEXT NOT NULL,
+                question_json TEXT NOT NULL,
+                target_json TEXT NOT NULL,
+                reply_json TEXT,
+                state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected','consumed')),
+                PRIMARY KEY(task_id, action_id)
+            )""")
+            db.execute("PRAGMA user_version = 6")
 
     @contextmanager
     def transaction(self):

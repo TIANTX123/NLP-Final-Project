@@ -79,6 +79,36 @@ class DockerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.call("read_file", {"path": "input.txt"}).data["text"], " ALPHA \n\n BETA\n")
         self.assertEqual(self.call("read_file", {"path": "unselected.txt"}).status, "failed")
 
+    def test_task_scoped_html_generation_uses_history_and_local_imports(self):
+        for i in range(130):
+            self.write(f"tasks/t1/archive/{i}.txt", "old")
+        for i in range(5):
+            self.write(f"tasks/t1/large{i}.txt", "x" * (2 * 1024 * 1024))
+        self.write("tasks/t1/source.txt", "芯片")
+        self.write("tasks/t2/helper.py", "def render(text): return '<h1>' + text + '</h1>'\n")
+        self.write("tasks/t2/main.py", "from helper import render\ndef clean(text): return render(text)\n")
+        self.write("tasks/t2/test_main.py", "import unittest\nfrom main import clean\n"
+                   "class Tests(unittest.TestCase):\n def test_html(self): self.assertEqual(clean('芯片'), '<h1>芯片</h1>')\n")
+        arguments = {"script": "tasks/t2/main.py", "path": "tasks/t1/source.txt"}
+        tested = self.call("test_script", {**arguments, "test_file": "tasks/t2/test_main.py"})
+        self.assertEqual(tested.status, "succeeded", tested)
+        self.assertEqual(tested.data["tests_passed"], 1)
+        result = self.call("run_script", {**arguments, "output": "tasks/t2/slides.html"})
+        self.assertEqual(result.status, "succeeded", result)
+        self.assertEqual(result.artifacts[0].media_type, "text/html")
+        self.assertEqual(self.call("read_file", {"path": "tasks/t2/slides.html"}).data["text"], "<h1>芯片</h1>")
+
+    def test_explicit_snapshot_excludes_other_files_in_real_container(self):
+        self.write("main.py", "from pathlib import Path\nimport sys\n"
+                   "assert not Path('private.txt').exists()\n"
+                   "Path(sys.argv[2]).write_text('<h1>'+Path(sys.argv[1]).read_text()+'</h1>')\n")
+        self.write("private.txt", "must not be copied")
+        result = self.call("run_script", {"script": "main.py", "path": "input.txt", "files": [],
+                                          "mode": "cli", "output": "result.html"})
+        self.assertEqual(result.status, "succeeded", result)
+        self.assertEqual(result.artifacts[0].media_type, "text/html")
+        self.assertEqual(self.call("read_file", {"path": "private.txt"}).data["text"], "must not be copied")
+
     def test_custom_unittest_success_failure_empty_and_skipped(self):
         self.write("maths.py", "def add(a, b): return a + b\n")
         arguments = {"script": "maths.py", "path": "input.txt", "test_file": "test_maths.py"}
