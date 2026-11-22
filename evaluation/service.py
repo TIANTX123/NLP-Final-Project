@@ -242,7 +242,7 @@ class RealEvaluator:
                         case, workflow, conversation_id, roster[0], read_evidence, answer_request,
                     )
                 )
-            except (KeyError, OSError, PermissionError, ValueError) as error:
+            except Exception as error:  # noqa: BLE001 — 引擎可能抛任意类型，隔离优先于套件完整性
                 # 单条用例失败不拖垮整个套件；子任务总数按测试标准保留，全部计为未完成。
                 results.append(CaseResult(
                     case.case_id, "", False, 0, _subtask_total(case), None, 0.0, (), str(error),

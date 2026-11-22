@@ -221,6 +221,37 @@ def test_start_failure_preserves_denominator():
     assert summary.goal_completion_rate == 0.0 and summary.subtask_completion_rate == 0.0
 
 
+def test_suite_isolates_arbitrary_exception_types():
+    # 未来引擎抛出元组外的任意异常类型时，单条用例隔离仍生效，套件不中断。
+    class EngineCrash(Exception):
+        pass
+
+    class CrashFirstTask(FakeWorkflow):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._crashed = False
+
+        def start_task(self, conversation_id, user_id, goal, coordinator_id):
+            if not self._crashed:
+                self._crashed = True
+                self.starts.append((conversation_id, coordinator_id))
+                raise EngineCrash("引擎内部崩溃")
+            return super().start_task(conversation_id, user_id, goal, coordinator_id)
+
+    workflow = CrashFirstTask(artifacts=make_artifacts())
+    criterion = Criterion("a", "产物存在", "s", "artifact_exists", {"name": "report.md"})
+    summary = RealEvaluator().run_suite(
+        (EvaluationCase("bad", "目标", (criterion,)),
+         EvaluationCase("ok", "目标", (criterion,))),
+        workflow, read_from({}), approve,
+    )
+    assert summary.cases[0].task_id == "" and not summary.cases[0].goal_passed
+    assert "引擎内部崩溃" in summary.cases[0].failure_reason
+    assert summary.cases[0].subtasks_total == 1
+    assert summary.cases[1].goal_passed  # 崩溃用例之后，后续用例继续执行
+    assert summary.goal_completion_rate == 0.5
+
+
 def make_fake_mid_test(root, scenarios):
     """构造与课程 Mid_Test 同构的微型目录：每场景一个角色表 + 两个任务文件。"""
     for scenario_name, agents, tasks in scenarios:
