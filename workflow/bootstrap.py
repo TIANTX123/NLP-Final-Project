@@ -130,7 +130,8 @@ def rebind_services(runtime, ids):
     services, external, capabilities = assemble_services(runtime.root, ids)
     runtime.services = services
     workflow = runtime.workflow
-    workflow.local, workflow.memory, workflow.external = services.local_tools, services.memory, external
+    from workflow.applications import ApplicationTools
+    workflow.local, workflow.memory, workflow.external = ApplicationTools(workflow, services.local_tools), services.memory, external
     workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external)
                       for spec in service.list_tools()}
     runtime.capabilities.update(capabilities)
@@ -194,7 +195,7 @@ def update_team(runtime, pack):
     workflow.directory = {agent.agent_id: agent for agent in runtime.agents.list_agents()}
     workflow.conversations[runtime.group_id] = replace(workflow.conversations[runtime.group_id],
         participants=(Participant(USER, "human"), *(Participant(r.agent_id, "agent") for r in pack.roles)))
-    workflow.local, workflow.memory = services.local_tools, services.memory
+    workflow.memory = services.memory
     workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external)
                       for spec in service.list_tools()}
     runtime.services, runtime.pack = services, pack

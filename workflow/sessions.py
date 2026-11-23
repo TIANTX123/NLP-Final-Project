@@ -107,7 +107,7 @@ def _save_session(runtime, deliveries=None):
     with session_guard(runtime):
         workflow = runtime.workflow
         data = {key: getattr(workflow, key) for key in ("conversations", "messages", "runs", "chat_cursor",
-            "private_sources", "artifact_scopes", "internal_message_ids", "acceptance", "pending_effect", "retry_effect", "retry_spec")}
+            "private_sources", "artifact_scopes", "internal_message_ids", "acceptance", "applications", "application_tasks", "pending_effect", "retry_effect", "retry_spec")}
         revision = getattr(runtime, "revision", 0) + 1
         payload = {"version": 1, "revision": revision, "group_id": runtime.group_id,
                    "names": getattr(runtime, "display_names", {r.agent_id:r.role for r in runtime.pack.roles}),
@@ -141,7 +141,7 @@ def load_session(root):
     services = rebind_services(runtime, payload["ids"])
     runtime.services = services
     workflow = runtime.workflow
-    workflow.local, workflow.memory = services.local_tools, services.memory
+    workflow.memory = services.memory
     workflow.tools = {spec.name: (spec, service) for service in (workflow.local, workflow.external) for spec in service.list_tools()}
     for key, value in decode(payload["state"]).items():
         setattr(workflow, key, value)

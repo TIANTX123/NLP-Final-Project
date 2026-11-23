@@ -38,10 +38,12 @@ TOOLS = {
 TOOLS.update(APP_TOOLS)
 SCRIPT_TOOLS = {"test_script", "run_script"}
 OPTIONAL_FIELDS = {"test_script": ("test_file", "files"), "run_script": ("mode", "output", "files"),
-                   "list_files": ("after", "limit"), "start_app": ("files",)}
+                   "list_files": ("after", "limit"), "start_app": ("files", "purpose")}
 
 
 def _field_schema(field):
+    if field == "purpose":
+        return {"type":"string", "enum":["production","test"]}
     if field == "files":
         return {"type": "array", "items": {"type": "string"}, "maxItems": 128,
                 "uniqueItems": True,

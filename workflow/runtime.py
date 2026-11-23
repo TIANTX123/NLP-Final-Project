@@ -69,7 +69,8 @@ class RuntimeWorkflow(Workflow):
         memory: MemoryService, external_tools: ExternalTools,
     ) -> None:
         self.agents = agents
-        self.local = local_tools
+        from workflow.applications import ApplicationTools
+        self.local = ApplicationTools(self, local_tools)
         self.memory = memory
         self.external = external_tools
         self.directory = {agent.agent_id: agent for agent in agents.list_agents()}
@@ -89,6 +90,8 @@ class RuntimeWorkflow(Workflow):
         self.artifact_scopes = {}
         self.internal_message_ids = set()
         self.acceptance = {}
+        self.applications = {}
+        self.application_tasks = {}
         specs = [(spec, self.local) for spec in self.local.list_tools()]
         specs += [(spec, self.external) for spec in self.external.list_tools()]
         self.tools = {spec.name: (spec, service) for spec, service in specs}
@@ -190,6 +193,10 @@ class RuntimeWorkflow(Workflow):
                 run.memory_errors.append(str(error))
         if run:
             run.recalls.setdefault(agent_id, set()).update(entry.memory_id for entry in memories)
+        if run:
+            from workflow.applications import context_text
+            visible_messages += (Message('application-context', conversation_id,
+                run.steps[run.root_id].assignee_id, context_text(self, run), step.task_id),)
         return AgentContext(
             step.task_id if step else None, run.goal if run else None, agent_id, step,
             # 接收本组历史工具交接给自己的引用，也接收自己直接子任务的成果元信息。
@@ -244,6 +251,8 @@ class RuntimeWorkflow(Workflow):
         task_id, root_id = uuid4().hex, uuid4().hex
         root = Subtask(root_id, task_id, None, user_id, coordinator_id, goal, (), "accepted")
         self.runs[task_id] = RunState(goal, conversation_id, user_id, root_id, steps={root_id: root})
+        from workflow.applications import bind
+        bind(self, task_id)
         self.send_message(conversation_id, user_id, goal, task_id)
         # Latest same-group result: structured handoff, kept out of the visible chat.
         from agents.outcome_summary import compose_task_outcome_summary
@@ -277,7 +286,7 @@ class RuntimeWorkflow(Workflow):
     def _execute(self, run: RunState, request: ToolRequest) -> None:
         started = now()
         _, service = self.tools[request.tool_name]
-        needs_checkpoint = request.tool_name not in {"read_file", "read_artifact", "inspect_input", "search", "list_files", "app_status", "git_status"}
+        needs_checkpoint = request.tool_name not in {"read_file", "read_artifact", "inspect_input", "search", "list_files", "app_status", "git_status", "list_applications"}
         self.pending_effect = request if needs_checkpoint else None
         self.retry_effect = None
         self.retry_spec = None
@@ -345,6 +354,8 @@ class RuntimeWorkflow(Workflow):
             ))
             return
         needs_approval = entry[0].requires_approval or bool(decision.approval_prompt)
+        if request.tool_name == 'register_application' and request.arguments.get('existing_app_id'):
+            needs_approval = True
         prompt = decision.approval_prompt or "请确认这次工具操作。"
         if request.tool_name == "share_artifact":
             from workflow.sharing import sharing_permission, sharing_description
@@ -413,6 +424,16 @@ class RuntimeWorkflow(Workflow):
                 raise PermissionError("该用户不是此任务的提问对象。")
             self._wait(run, step, decision.conversation_id, decision.question)
         elif isinstance(decision, Finish):
+            if step.subtask_id == run.root_id and decision.outcome == 'completed':
+                from workflow.applications import delivery_error
+                issue = delivery_error(self, run, decision.summary)
+                if issue:
+                    count = run.delegation_errors.get('application_delivery', 0) + 1
+                    run.delegation_errors['application_delivery'] = count
+                    self.send_message(run.group_id, step.assignee_id, '正式交付校验：' + issue, step.task_id)
+                    if count >= 3:
+                        self._wait(run, step, run.group_id, issue + '请明确如何处理后继续。')
+                    return
             if any(row.parent_subtask_id == step.subtask_id and row.status not in FINISHED_STEPS
                    for row in run.steps.values()):
                 raise ValueError("还有未结束的子任务。")

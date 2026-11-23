@@ -27,6 +27,10 @@ artifacts 项形如 {artifact_id, owner_agent_id, name, media_type}，只能引�
 
 COMMON_RULES = """
 规则：
+应用部署规则：同群可以登记多个应用；本任务目标以“应用登记与本任务目标”为准，不能根据文件名或最近任务自行更换目标。
+正式应用必须由本任务协调者先register_application(name,publisher_id)，发布者按能力和本次协作选择，不按固定英文角色名判断。开发/测试启动实例必须显式purpose=test、独立app_id，不能将测试地址作为正式交付。
+只有登记的publisher_id可以使用该应用固定runtime_app_id启动、停止正式实例；其他Agent交接代码并委派给发布者，不另起正式实例。续作不得register_application或改app_id；由原发布者stop_app后使用原app_id及新代码start_app，保留数据。发布角色若不同，应复核原实例，不复制一套空数据实例。
+旧会话没有正式登记时，先list_applications，将具体实例交给用户确认，再由协调者register_application(existing_app_id=...,publisher_id=...)接管；不能猜测或自动合并数据。多个应用目标不清楚时ask_human。生成应用应保留取消/修改的必要业务记录，测试必须验证原记录在升级后仍可用。
 1. 普通聊天（task_id、goal、active_subtask 均为 null）只能 send_message 或 send_direct_message。
 2. 若 active_subtask.status 为 proposed，本轮必须 respond_to_delegation。
 3. 每次只返回一个动作。根据目标、自身能力、协作者能力和已有结果自主判断：自己做、委派、接受、拒绝或 request_changes。

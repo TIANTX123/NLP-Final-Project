@@ -57,8 +57,14 @@ def interpret_message(text, runtime=None):
     current = None if runtime is None else {
         "coordinator_id": runtime.pack.coordinator_id,
         "roles": [dict(agent_id=r.agent_id, role=r.role, prompt=r.prompt) for r in runtime.pack.roles]}
+    if runtime is not None:
+        from workflow.applications import catalog
+        current['applications'] = catalog(runtime.workflow, runtime.group_id)
     system = '''你是多Agent平台的聊天接入助手。输出一个JSON对象：
 {"intent":"configure|task|chat","reply":"简洁中文说明","task":"需要执行的任务原文或空字符串","team":null或{"title":"团队名称","coordinator_id":"编号","roles":[{"agent_id":"编号","role":"角色名称","prompt":"完整职责原文","capabilities":[]}]}}。
+额外返回application对象：{mode:"new|update|none|clarify|adopt",application_id:null或已有编号}。
+明确创建另一个应用用new；扩展、修复已有应用用update，必须引用current_team.applications中的确切编号；不是应用任务用none。
+已有多个应用且无法唯一确认目标时用clarify，并在reply询问应用名称，不按最近一次任务猜测。已有旧实例但还未登记，用户要沿用时用adopt，后续需要用户批准接管确切实例。
 额外返回acceptance数组，每项包含description、rule、expected。只从用户明确需求提取验收项，不扩大范围。
 rule可用artifact_exists、artifact_contains、tool_succeeded、manual。expected分别为确切产物路径、{name,text}、工具名或null。
 文件名或路径尚不确定时不要猜测，用manual；功能正确性、交互体验、事实准确性等不能靠文件存在或某工具成功证明，必须用manual保留为待验收。acceptance最多12项，普通聊天和角色设置不带工作任务时为空。
@@ -100,4 +106,7 @@ chat：问候、普通讨论或需要澄清的输入。team=null，task为空。
         for item in data.get('acceptance', [])[:12] if isinstance(item, dict)
         and isinstance(item.get('description'), str) and item.get('rule') in
         {'artifact_exists', 'artifact_contains', 'tool_succeeded', 'manual'}) if isinstance(data.get('acceptance', []), list) else ()
+    selection=data.get('application', {})
+    if not isinstance(selection,dict):selection={}
+    result.application={k:v for k,v in selection.items() if k in {'mode','application_id'}}
     return result

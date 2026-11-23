@@ -59,6 +59,9 @@ def accept_message(payload):
             return
     intake = interpret_message(text, runtime)
     intent, pack, task, answer = intake
+    selection = getattr(intake, 'application', {})
+    if selection.get('mode') == 'clarify':
+        raise ValueError(answer or '请明确本次要修改的应用名称。')
     if intent == "configure":
         if runtime is None:
             runtime = build_runtime(pack)
@@ -74,13 +77,22 @@ def accept_message(payload):
         runtime.workflow.send_message(runtime.group_id, pack.coordinator_id,
             "团队已就绪，成员职责如下：\n\n" + members + "\n\n可以直接发送任务或继续调整成员职责。")
         if task.strip():
-            receive_update(runtime, runtime.workflow.start_task(runtime.group_id, USER, task, pack.coordinator_id))
+            from workflow.applications import validate_selection
+            selection = validate_selection(runtime.workflow, runtime.group_id, selection)
+            update = runtime.workflow.start_task(runtime.group_id, USER, task, pack.coordinator_id)
+            from workflow.applications import bind
+            bind(runtime.workflow, update.task_id, selection)
+            receive_update(runtime, update)
             st.session_state.auto_run = True
     elif runtime is None:
         st.session_state.intake_messages.append(("assistant", answer or "请说明需要完成的工作及成员职责。"))
     elif intent == "task":
         # 已有团队的任务保留用户本次发送的完整原文与附件，避免提取时遗漏约束。
+        from workflow.applications import validate_selection
+        selection = validate_selection(runtime.workflow, runtime.group_id, selection)
         update = runtime.workflow.start_task(runtime.group_id, USER, text, runtime.pack.coordinator_id)
+        from workflow.applications import bind
+        bind(runtime.workflow, update.task_id, selection)
         runtime.workflow.acceptance[update.task_id] = getattr(intake, 'acceptance', ())
         receive_update(runtime, update)
         st.session_state.auto_run = True
@@ -342,10 +354,25 @@ def show_metrics(runtime, run):
 
 
 def show_applications(runtime, run):
+    from workflow.applications import catalog
+    binding = runtime.workflow.application_tasks.get(run.task_id, {})
+    application_id = binding.get('application_id')
+    formal = next((a for a in catalog(runtime.workflow, runtime.workflow.runs[run.task_id].group_id)
+                   if a['application_id'] == application_id), None)
     seen = {}
-    for record in run.tool_records:
-        if record.request.tool_name in {'start_app', 'app_status', 'stop_app'}:
-            seen[(record.request.agent_id, record.request.arguments['app_id'])] = record.result
+    if formal:
+        st.caption('正式应用：' + formal['name'] + '；当前任务绑定该应用，升级沿用其原数据。')
+        seen[(formal['publisher_id'],formal['runtime_app_id'])] = None
+    else:
+        legacy = any(r.request.tool_name == 'start_app' for r in run.tool_records)
+        if legacy:
+            st.caption('此任务只有未登记的旧实例或测试实例，不作为正式应用交付；请明确接管哪一个旧实例。')
+    tests = [(r.request.agent_id,r.request.arguments['app_id']) for r in run.tool_records
+             if r.request.tool_name == 'start_app' and
+             (not formal or (r.request.agent_id,r.request.arguments['app_id']) not in seen)]
+    if tests:
+        with st.expander('测试/旧实例记录（独立数据，不是正式交付）'):
+            for owner, name in dict.fromkeys(tests):st.text(f'{owner}: {name}')
     for (owner, app_id), result in seen.items():
         with st.container(border=True):
             st.write(f"应用：{app_id} · {runtime.display_names.get(owner, owner) if hasattr(runtime, 'display_names') else owner}")
@@ -365,6 +392,10 @@ def show_applications(runtime, run):
 def show_run(runtime, task_id):
     run = runtime.workflow.get_run(task_id)
     st.caption(f"任务：{task_id} · {STATES[run.status]}")
+    target = runtime.workflow.application_tasks.get(task_id, {}).get('application_id')
+    application = runtime.workflow.applications.get(target)
+    if application:
+        st.caption('本次处理应用：' + application['name'])
     if run.error:
         st.error(run.error)
     if run.status in FINISHED_TASKS:

@@ -14,7 +14,7 @@ from local_tools.sandbox import AccessDenied, path_parts, relative_parts
 
 
 APP_TOOLS = {
-    "start_app": ("持续运行自己的 Python HTTP 应用（PORT=8080、DATA_DIR=/data），返回本机 URL。相同 app_id 保留数据；更新代码须先停止。",
+    "start_app": ("持续运行自己的 Python HTTP 应用（PORT=8080、DATA_DIR=/data），返回本机 URL。正式启动前须协调者登记，使用返回的固定app_id与指定发布者；测试必须purpose=test且使用独立编号。同一Agent和app_id保留数据；更新代码须先停止，不能改编号来升级。",
                   ("app_id", "script")),
     "app_status": ("核查自己的应用是否运行、访问地址及数据是否保留；每次核查使用新 action_id。", ("app_id",)),
     "stop_app": ("停止自己的应用并保留代码和业务数据，之后可用同一 app_id 启动。", ("app_id",)),

@@ -146,6 +146,11 @@
 
 子任务比例统计实际委派步骤的completed状态，不等同独立质量认证。总体目标比例按有证据的验收结果统计，待验证项仍保留在分母。D的quality_llm为可选辅助评审；不自动触发模型或重跑任务。
 
+
+### 应用身份和正式部署约束
+
+同一会话支持多个应用。workflow/applications.py:ApplicationTools包装LocalTools，不改公共Protocol。协调者调用register_application(name,publisher_id,existing_app_id?)创建固定应用身份和运行编号；续作由入口application元数据绑定原application_id，只有登记发布者可启动/停止正式实例。未登记实例必须start_app(...,purpose="test")，测试地址不作为正式入口。list_applications返回当前群登记及旧实例元信息。旧实例接管须真实用户批准，不复制或合并业务数据。登记和任务绑定随session.json保存，恢复后仍校验。目标不明确时先澄清，不默认为最后一个应用。发布者离开团队时拒绝隐式改换数据归属。
+
 # Module Interface Agreement v1
 
 This agreement documents the interfaces and shared data types defined in the current Python skeleton. Function_Interface.md shows how those interfaces connect for each feature. The CLI, task workflow, and service implementations are pending.
@@ -280,3 +285,7 @@ This agreement documents the interfaces and shared data types defined in the cur
 The A runtime injects B's structured continuation summaries, excluding private replies. C adds list_files, reuse_artifact, JSON/CSV and app lifecycle tools. create_services accepts optional app_runner; assemble_services/rebind_services bind available Docker backends without changing Workflow or contracts. App URLs are ToolResult.data, exports are artifacts. GitToolsAdapter replaces legacy D Git handlers: A calls prepare_approval and record_reply, then executes the frozen ToolRequest. Uncertain writes require read-only reconciliation.
 
 evaluation/metrics.py collects and saves per-task and conversation metrics. Intake keeps its four unpackable values and attaches acceptance metadata; workflow.acceptance is persisted by task_id. Completed delegated-step status is an execution counter, separate from evidence-based goal acceptance. Manual checks remain unverified until explicitly confirmed; quality_llm is opt-in and never runs implicitly during rendering.
+
+### Application identity and production deployment
+
+ApplicationTools wraps LocalTools with a per-application registry. The coordinator registers a unique publisher and fixed runtime ID; task application metadata binds upgrades to that ID. Other starts must explicitly use purpose="test" and independent data. Tests/legacy instances are not production links. Adopting an existing instance requires an authenticated user approval, preserves its owner and data, and never merges records automatically. Registry/bindings survive session restore. Ambiguous application targets are clarified; removed publishers are not silently replaced.
