@@ -96,11 +96,29 @@ docker build --pull=false -f local_tools/Dockerfile.git -t nlp-c-git:local local
 
 Git默认可以本地提交；推送需在现有.env中另配NLP_GIT_REPOSITORY_URL、NLP_GIT_USERNAME和NLP_GIT_TOKEN，实际令牌不要提交。模型不能指定任意发布仓库。用户批准绑定完整提交和文件清单，unknown先git_status核查。未配置目标时不开放推送。本轮只验证内部临时HTTPS仓库，没有向GitHub发布生成产物。
 
-任务结束固定显示子任务执行完成数/总数及耗时，根任务不计入子任务分母。耗时从正式start_task到最终输出，含人工等待；无最终输出时明确说明并另列实际运行时间。总体目标完成率按当前会话已结束任务统计，失败和待验证项不会被丢弃。入口识别时顺带提取验收条件，不增加模型请求；能由实际记录验证的自动检查，业务功能/事实准确性等不能自动确认的保留为待验证，可在“查看验收依据”中逐项记录人工检查。运行结束不等于验收通过；D的模型质量评审仅按显式条件调用，不默认增加耗时。
+任务结束固定显示程序检查通过的子任务数/总数及耗时，并单列执行结束数和待验证数；根任务不计入子任务分母。耗时从正式start_task到最终输出，含人工等待；无最终输出时明确说明并另列实际运行时间。总体目标完成率按当前会话已结束任务统计，失败和待验证项不会被丢弃。入口识别时顺带提取验收条件，不增加模型请求；能由实际记录验证的自动检查，无法由实际证据确认的内容质量、事实准确性等自动保留为未验证；“查看验收依据”只展示规则与结果，不再要求人工勾选。运行结束不等于验收通过；D的模型质量评审仅按显式条件调用，不默认增加耗时。
 
 每任务指标保存到tasks/<task_id>/metrics.json，本会话汇总为团队根目录metrics.json。验收条件随session.json保存；旧会话无条件时不会伪造验收通过。旧C数据库升级前自动保留state-v1.1-backup.sqlite3，正常启动不会回写该备份。恢复v1.1前需另行复制备份，不应使用旧代码直接打开已升级的活动数据库。
 
 普通回归python -m unittest discover -s tests；UI检查python -m tests.ui_runtime_check和python -m tests.ui_stability_check。真实应用测试设NLP_C_APP_TESTS=1；真实Git设NLP_C_GIT_TESTS=1。Windows无符号链接创建权限的测试会明确跳过，不能据此宣称已验证。
+
+## 网页验收补充
+
+当前项目环境已经安装Playwright，默认使用本机Edge的独立无头浏览器，不会打开或读取你的日常浏览器配置。其他组员先在自己的环境执行`python -m pip install -r requirements.txt`；没有Edge/Chrome时执行`python -m playwright install chromium`。也可由本机配置NLP_BROWSER_EXECUTABLE指定浏览器路径。浏览器不可用时明确标为未验证，不自动通过。
+
+启动方式仍为run_app.py，无须新页面或手动改角色。Agent可通过test_browser先观察控件，再在自己用purpose=test启动的独立实例执行初始化、输入、点击及结果断言。正式应用只做页面加载检查，不自动预约或取消。每轮浏览器检查最多40秒，正常检查通常几秒；指标展示不重复启动检查，不新增模型评审请求。
+
+页面会显示实际加载检查状态；对应业务功能看实际浏览器断言；开发脚本、正式发布和明确文件规则分别自动核验，可在“查看验收依据”中查看。执行结束但没有证据的子任务显示待验证，不自动变成100%。自动检查产生的失败/未完成记录不能在界面冒充已通过。
+
+真实浏览器回归：`python -m unittest tests.test_web_acceptance tests.test_web_boundaries -q`。设置NLP_C_APP_TESTS=1后可启用独立Docker测试应用，实际验证初始化、预约、查询、刷新、取消、正式实例数据隔离和交付。测试不会改已有runs中的应用或业务数据。
+
+负向业务测试（例如重复预订应返回409）需在同一浏览器用例中同时断言页面提示，并加入`{"action":"assert_response","path":"/api/bookings","method":"POST","status":409}`；不能直接忽略所有4xx。程序等待点击触发的请求完成后检查结果，预期响应单独记录，未知HTTP错误仍判失败。新会话首次正式登记不再因入口误标none而被拒绝；已有应用和旧数据保护保持。
+
+### 仅本地自动统计
+
+页面使用“任务完成率·程序检查”，比例为通过适用程序检查的子任务数/全部实际委派子任务数。失败与未验证项都留在分母；无子任务时显示不适用。每个子任务的checks列出检查范围，不能把脚本测试通过解释为前端业务全部正确，也不能把文件存在解释为内容质量通过。
+
+统计只读取已有记录和明确文件证据，不增加DeepSeek请求、不重跑浏览器或工具，不修改执行时间口径。旧人工确认保留在会话中但不再计入通过数。业务歧义澄清和关键操作授权保持原样，这两类人工交互不属于指标验收。
 
 # Running guide
 
@@ -153,4 +171,20 @@ Build nlp-c-app:local and nlp-c-git:local with the commands above, then use the 
 
 Set NLP_GIT_REPOSITORY_URL, NLP_GIT_USERNAME and NLP_GIT_TOKEN only in ignored local configuration to enable approved pushes. The internal HTTPS test does not publish to GitHub. Search keeps the working ddgs/Wikipedia defaults; SerpAPI is optional with SERPAPI_API_KEY.
 
-Finished tasks always show delegated-subtask execution counters and elapsed time. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified until explicitly checked by the user. No default extra model review is performed. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.
+Finished tasks show evidence-backed subtask completion rates and elapsed time, with executed and unverified counts listed separately. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified automatically, without manual confirmation controls. No default extra model review is performed. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.
+
+## Browser acceptance
+
+Playwright is installed in the current project environment and uses a fresh headless Edge context. Other machines should run `python -m pip install -r requirements.txt`; without Edge/Chrome, run `python -m playwright install chromium`. NLP_BROWSER_EXECUTABLE can select a trusted local executable. Missing browser support is reported as unverified.
+
+Use the existing run_app.py. Agents observe controls and execute declarative assertions with test_browser on independent purpose=test instances. Production receives only navigation/loading checks, never automated booking/cancellation. Checks have a 40-second limit, normally take a few seconds, and are not repeated by metric rendering. No additional model reviewer is enabled.
+
+The UI distinguishes page readiness, actual interaction evidence, execution completion and acceptance. Metrics use local checks without manual verdict controls. Old human flags cannot convert incomplete evidence to a pass. Script testing, browser assertions, production deployment and explicit file rules are checked separately for each subtask. Run `python -m unittest tests.test_web_acceptance tests.test_web_boundaries -q`; enable NLP_C_APP_TESTS=1 for isolated Docker browser/publication/data-isolation integration. Existing user runs and business data are not modified.
+
+### Local-only automatic metrics
+
+The displayed rate is locally checked subtasks / all delegated subtasks. Failed and unverified items remain in the denominator; zero subtasks is not applicable. Per-step checks show the exact scope: script tests, browser assertions, registered production startup/readiness, or explicit file path/text rules. A file existing does not certify its content quality.
+
+Collection reads existing evidence only. It adds no DeepSeek requests, browser launches or tool execution, and preserves the timing definition. Historical human acceptance flags are ignored without deleting them. Clarification and critical-action approvals remain unchanged. Regression: `python -m unittest tests.test_local_metric_rules tests.test_web_metrics_ui -q`.
+
+Negative browser tests must assert both the page outcome and the exact response, for example `{"action":"assert_response","path":"/api/bookings","method":"POST","status":409}`. The runner waits for click-triggered requests, records expected responses separately, and never ignores unknown HTTP errors. Empty-group first registration can recover intake mode=none without weakening existing application/data protections. Regression: `python -m unittest tests.test_registration_http -q`.

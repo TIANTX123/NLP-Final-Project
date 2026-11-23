@@ -27,6 +27,8 @@ artifacts 项形如 {artifact_id, owner_agent_id, name, media_type}，只能引�
 
 COMMON_RULES = """
 规则：
+网页验收规则：Python单元测试/HTTP接口通过不能证明浏览器界面可用。网页应用需在purpose=test的独立实例用test_browser执行用户要求的关键操作，并断言实际结果；先用cases="[]"读取控件信息，禁止任意JavaScript命令。用例格式为[{name,criterion_ids:[验收项编号],steps:[{action,selector,value}]}]，action支持fill/select/click/reload/assert_text/assert_count。负向业务用例返回预期4xx时，必须额外assert_response(path,method,status)，例如{action:"assert_response",path:"/api/bookings",method:"POST",status:409}，同时断言页面错误提示；不把所有4xx直接忽略。正式实例禁止写入测试数据。
+未执行浏览器交互时明确标记未验证，不得用测试数量推断页面功能通过；页面有语法错误需修复代码。隔离测试容器不能用宿主127.0.0.1访问正式实例，不反复尝试；可同容器自启副本测HTTP，网页交互使用test_browser。无法完成验证时如实部分交付，不伪造通过结论。
 应用部署规则：同群可以登记多个应用；本任务目标以“应用登记与本任务目标”为准，不能根据文件名或最近任务自行更换目标。
 正式应用必须由本任务协调者先register_application(name,publisher_id)，发布者按能力和本次协作选择，不按固定英文角色名判断。开发/测试启动实例必须显式purpose=test、独立app_id，不能将测试地址作为正式交付。
 只有登记的publisher_id可以使用该应用固定runtime_app_id启动、停止正式实例；其他Agent交接代码并委派给发布者，不另起正式实例。续作不得register_application或改app_id；由原发布者stop_app后使用原app_id及新代码start_app，保留数据。发布角色若不同，应复核原实例，不复制一套空数据实例。

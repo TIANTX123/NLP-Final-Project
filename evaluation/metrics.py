@@ -12,16 +12,37 @@ def collect_metrics(runtime, task_id):
     """Receive the authenticated TaskRun; return counters plus explicit acceptance evidence."""
     run = runtime.workflow.get_run(task_id)
     steps = [step for step in run.subtasks if step.parent_subtask_id is not None]
-    passed = sum(step.status == 'completed' for step in steps)
+    from evaluation.evidence import subtasks, browser_evidence
+    binding=getattr(runtime.workflow,'application_tasks',{}).get(task_id,{})
+    application_bound=bool(binding.get('application_id'))
+    planned = getattr(runtime.workflow, 'acceptance', {}).get(task_id, ())
+    cache={}
+    def read_artifact(ref):
+        # Read canonical immutable bytes, never execute files or refresh apps.
+        if ref.artifact_id not in cache:
+            with runtime.services.local_tools._storage.transaction() as db:
+                stored,content,origin=runtime.services.local_tools._storage.artifact(db,ref.artifact_id)
+            if stored!=ref or origin not in (None,task_id):raise PermissionError('产物来源不属于本任务。')
+            cache[ref.artifact_id]=content
+        return cache[ref.artifact_id]
+    formal=getattr(runtime.workflow,'applications',{}).get(binding.get('application_id'))
+    rows=subtasks(run,application_bound=application_bound,criteria=planned,read_artifact=read_artifact,formal_application=formal)
+    passed=sum(row['status']=='passed' for row in rows)
+    _,web,web_failed,browser_cases,mapped=browser_evidence(run)
     checks = []
     planned = getattr(runtime.workflow, 'acceptance', {}).get(task_id, ())
     for index, item in enumerate(planned):
         criterion = Criterion(str(index), item['description'], 'goal', item['rule'], item.get('expected'))
-        if criterion.rule == 'human_confirmed':
-            checks.append(dict(description=criterion.description, status='passed' if criterion.expected is True else 'failed', evidence='用户在验收界面明确记录的检查结果。'))
+        # Keep old human verdicts on disk for compatibility, but do not count
+        # them as automatic evidence. No reviewer/model is invoked here.
+        if criterion.rule in {'manual','human_confirmed'} and str(index) in mapped and not web_failed:
+            checks.append(dict(description=criterion.description,status='passed',evidence='对应编号的浏览器用例已实际执行并通过断言；不推断未覆盖行为。'))
             continue
-        if criterion.rule == 'manual':
-            checks.append(dict(description=criterion.description, status='unverified', evidence='需要实际功能验收；不能从完成声明推断通过。'))
+        if criterion.rule in {'manual','human_confirmed'}:
+            checks.append(dict(description=criterion.description, status='unverified', evidence='未取得能验证该条件的程序证据，自动记为未验证；不要求人工确认。'))
+            continue
+        if criterion.rule not in {'artifact_exists','artifact_equals','artifact_contains','tool_succeeded','task_completed'}:
+            checks.append(dict(description=criterion.description,status='unverified',evidence='当前自动统计仅执行本地规则，不调用模型评审。'))
             continue
         try:
             case = EvaluationCase(task_id, run.goal, (criterion,))
@@ -30,16 +51,24 @@ def collect_metrics(runtime, task_id):
             checks.append(dict(description=criterion.description, status='passed' if check.passed else 'failed', evidence=check.evidence))
         except (OSError, ValueError, KeyError, TypeError) as error:
             checks.append(dict(description=criterion.description, status='unverified', evidence=str(error)))
-    status = ('failed' if run.status in {'failed', 'partial', 'cancelled'} or any(c['status']=='failed' for c in checks)
+    for record in web:
+        report=record.result.data.get('browser',{})
+        if report.get('status') in {'failed','unverified'}:
+            checks.append(dict(description='实际网页检查',status='failed' if report['status']=='failed' else 'unverified',
+                               evidence=report.get('reason') or str(report.get('page_errors') or report.get('syntax') or report.get('cases'))[:1400]))
+    status = ('failed'  if run.status in {'failed', 'partial', 'cancelled'} or any(c['status']=='failed' for c in checks)
               else 'passed' if checks and all(c['status']=='passed' for c in checks) else 'unverified')
     elapsed = (run.final_output_at - run.assigned_at).total_seconds() if run.final_output_at else None
     duration = (run.ended_at - run.assigned_at).total_seconds() if run.ended_at else None
     return dict(task_id=task_id, status=run.status, goal_status=status,
-                subtasks_passed=passed, subtasks_total=len(steps),
+                subtasks_passed=passed, subtasks_total=len(steps),subtask_checks=rows,
+                subtasks_executed=sum(step.status=='completed' for step in steps),
+                subtasks_unverified=sum(row['status']=='unverified' for row in rows),
                 subtask_completion_rate=passed/len(steps) if steps else None,
                 elapsed_seconds=elapsed, observed_seconds=duration,
                 human_wait_seconds=run.human_wait_seconds, checks=checks,
-                subtask_basis='Actual delegated subtasks, excluding root; completed status is execution evidence, not independent quality certification.')
+                assessment_method='local_rules',
+                subtask_basis='Actual delegated subtasks excluding root; only local-rule checks count; historical human flags never count. Unverified steps stay in the denominator.')
 
 
 def save_metrics(runtime, task_id):

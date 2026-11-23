@@ -35,8 +35,9 @@ class V2MetricsTests(unittest.TestCase):
         self.assertEqual(summary['goal_completion_rate'],0)
         rt.workflow.acceptance[update.task_id][0]=dict(description='usable',rule='human_confirmed',expected=True)
         report,summary=save_metrics(rt,update.task_id)
-        self.assertEqual(summary['goal_completion_rate'],1)
-        self.assertEqual(json.loads((rt.root/'tasks'/update.task_id/'metrics.json').read_text(encoding='utf8'))['goal_status'],'passed')
+        # A legacy manual flag cannot become automatic evidence.
+        self.assertEqual(summary['goal_completion_rate'],0)
+        self.assertEqual(json.loads((rt.root/'tasks'/update.task_id/'metrics.json').read_text(encoding='utf8'))['goal_status'],'unverified')
 
     def test_failed_and_declined_steps_keep_denominator(self):
         rt=self.make_runtime(lambda ctx: Finish('failed','failure'))
@@ -47,7 +48,9 @@ class V2MetricsTests(unittest.TestCase):
         for index,status in enumerate(('completed','failed','declined')):
             run.steps[str(index)]=replace(root,subtask_id=str(index),parent_subtask_id=root.subtask_id,status=status)
         report=collect_metrics(rt,update.task_id)
-        self.assertEqual((report['subtasks_passed'],report['subtasks_total']),(1,3))
+        self.assertEqual((report['subtasks_passed'],report['subtasks_total']),(0,3))
+        self.assertEqual(report['subtasks_executed'],1)
+        self.assertEqual(report['subtasks_unverified'],1)
         self.assertEqual(report['goal_status'],'failed')
 
     def test_evaluator_advances_more_than_eight_actions(self):

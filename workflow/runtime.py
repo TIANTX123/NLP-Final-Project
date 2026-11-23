@@ -92,6 +92,8 @@ class RuntimeWorkflow(Workflow):
         self.acceptance = {}
         self.applications = {}
         self.application_tasks = {}
+        self.verification_overrides = {}
+        self.web_artifact_checks = {}
         specs = [(spec, self.local) for spec in self.local.list_tools()]
         specs += [(spec, self.external) for spec in self.external.list_tools()]
         self.tools = {spec.name: (spec, service) for spec, service in specs}
@@ -449,6 +451,27 @@ class RuntimeWorkflow(Workflow):
             }
             if not set(decision.artifacts) <= allowed:
                 raise PermissionError("产物未授权给此步骤。")
+            if step.subtask_id==run.root_id and decision.outcome=='completed':
+                from evaluation.browser_checks import browser_check
+                for ref in decision.artifacts:
+                    # A served application is checked at its actual URL, not as
+                    # a detached HTML template without its API/asset routes.
+                    if ref.media_type!='text/html' or self.application_tasks.get(step.task_id,{}).get('application_id'):continue
+                    if ref.artifact_id not in self.web_artifact_checks:
+                        with self.local._storage.transaction() as db:
+                            _,content,_=self.local._storage.artifact(db,ref.artifact_id)
+                        report=browser_check(html=content.decode('utf8'))
+                        self.web_artifact_checks[ref.artifact_id]=report
+                    report=self.web_artifact_checks[ref.artifact_id]
+                    if not any(r.request.tool_name=='html_readiness' and r.request.arguments.get('artifact_id')==ref.artifact_id for r in run.operations):
+                        request=ToolRequest(step.task_id,step.subtask_id,uuid4().hex,step.assignee_id,'html_readiness',{'artifact_id':ref.artifact_id})
+                        self._record(run,request,ToolResult(step.task_id,request.action_id,'succeeded' if report['status']=='passed' else 'failed' if report['status']=='failed' else 'unknown',{'browser':report}))
+                    if self.web_artifact_checks[ref.artifact_id]['status']!='passed':
+                        self.send_message(run.group_id,step.assignee_id,'实际HTML检查未通过或未完成，不能宣称页面可用；请修复或如实finish(partial)。',step.task_id)
+                        count=run.delegation_errors.get('html_delivery',0)+1
+                        run.delegation_errors['html_delivery']=count
+                        if count>=3:self._wait(run,step,run.group_id,'实际HTML检查未通过，请确认修复或部分交付。')
+                        return
             if step.subtask_id == run.root_id and decision.outcome == "failed":
                 run.error = decision.summary
             run.steps[step.subtask_id] = replace(

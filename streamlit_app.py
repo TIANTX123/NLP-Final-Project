@@ -317,9 +317,9 @@ def show_metrics(runtime, run):
     completed = report['subtasks_passed']
     total = report['subtasks_total']
     left, right = st.columns(2)
-    left.metric("任务完成率 · 子任务执行", f"{completed / total:.0%}" if total else "不适用",
-                help="按实际委派子任务的结束状态统计，不包含协调根任务，不代表独立质量验收通过。")
-    left.caption(f"已完成{completed}/{total}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
+    left.metric("任务完成率 · 程序检查", f"{completed / total:.0%}" if total else "不适用",
+                help="自动核对已有测试、正式启动和明确的文件规则；失败及未验证项保留在分母。不调用额外模型，不要求人工确认。")
+    left.caption(f"程序检查通过{completed}/{total}项；执行结束{report['subtasks_executed']}项，待验证{report['subtasks_unverified']}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
     seconds = report['elapsed_seconds']
     right.metric("执行时间", f"{seconds:.1f}秒" if seconds is not None else "未生成最终输出")
     right.caption(f"含人工等待{report['human_wait_seconds']:.1f}秒" +
@@ -331,24 +331,10 @@ def show_metrics(runtime, run):
     waiting = sum(item['goal_status'] == 'unverified' for item in reports)
     st.caption(f"本会话总体目标完成率：{done}/{len(reports)}（{done/len(reports):.0%}），其中{waiting}项待验证。")
     with st.expander("查看验收依据"):
-        st.caption("运行结束不等于业务验收通过。功能和内容等不能自动确认的条件保留为待验证，不额外调用模型或重复运行任务。")
-        st.dataframe(report['checks'], hide_index=True) if report['checks'] else st.write("尚未提供验收条件；仅报告执行统计。")
-        with st.form('acceptance-' + run.task_id):
-            st.caption("实际检查后，可逐项记录人工验收；不会启动或重复执行应用。")
-            statuses = {}
-            for index, check in enumerate(report['checks']):
-                if check['status'] == 'unverified':
-                    statuses[str(index)] = st.selectbox(check['description'], ['待验证', '通过', '不通过'], key=f"verdict-{run.task_id}-{index}")
-            if st.form_submit_button("保存验收结果"):
-                entries = list(runtime.workflow.acceptance.get(run.task_id, ()))
-                for index, value in statuses.items():
-                    if value != '待验证':
-                        entries[int(index)] = {**entries[int(index)], 'rule':'human_confirmed', 'expected':value == '通过'}
-                with session_guard(runtime):
-                    runtime.workflow.acceptance[run.task_id] = entries
-                    persist(runtime)
-                    save_metrics(runtime, run.task_id)
-                st.rerun()
+        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。")
+        if report['subtask_checks']:st.dataframe(report['subtask_checks'],hide_index=True)
+        if report['checks']:st.dataframe(report['checks'],hide_index=True)
+        else:st.write("尚无明确的总体目标判定规则；不推断整体质量通过。")
         st.download_button("下载任务指标", json.dumps(report, ensure_ascii=False, indent=2),
             file_name=f"{run.task_id}-metrics.json", mime="application/json", key='metrics-' + run.task_id)
 
@@ -376,6 +362,9 @@ def show_applications(runtime, run):
     for (owner, app_id), result in seen.items():
         with st.container(border=True):
             st.write(f"应用：{app_id} · {runtime.display_names.get(owner, owner) if hasattr(runtime, 'display_names') else owner}")
+            if formal and formal.get('web_check'):
+                status_text={'passed':'页面加载和脚本检查通过；不等于全部业务交互验收通过','failed':'页面检查未通过，请查看执行记录并修复','unverified':'浏览器检查未完成，不能认定页面可用','not_applicable':'首页非HTML，请按API业务测试验收'}
+                st.caption(status_text.get(formal['web_check']['status'],'页面检查状态未知'))
             key = (str(runtime.root), owner, app_id)
             cache = st.session_state.setdefault('app_status_cache', {})
             if key not in cache or st.button("刷新应用状态", key=f"app-refresh-{run.task_id}-{owner}-{app_id}"):
