@@ -16,7 +16,7 @@
 | `search` | `query` | — | 否 | `provider`、`primary`、`backup`、`results`、`attempts` |
 | `download` | `source` | `filename`、`backup_url` | 否 | `via`、`source`、`title`、`bytes`、`attempts` |
 
-容错模式对齐 demo：`search` 按 SerpAPI → DeepSeek Search API → `ddgs` → Wikipedia 依次回退；`download` 按 DeepSeek Fetch API（Markdown，存 `.md`）→ 直连 GET（存 `.txt`）回退，再按可选 `backup_url` 回退；全部失败时错误汇总写入 `ToolResult.error`。
+容错模式对齐 demo：`search` 按 DeepSeek Search API → SerpAPI → `ddgs` → Wikipedia 依次回退；`download` 默认直接获取公开网页并提取正文，失败时回退原始GET，再尝试备用URL；DeepSeek Fetch未在本次启用；全部失败时错误汇总写入 `ToolResult.error`。
 
 **下载访问范围**：仅接受公网 http(s) 地址——拒绝 `file://` 等其他协议、回环/本机/链路本地/私网地址（含域名解析出的 IP），域名解析失败一律拒绝；重定向逐跳复检目标并限制跳数；DeepSeek Fetch 通道同样先做 URL 预检。被拒来源记入 `attempts`（`via="blocked"`）后继续尝试下一来源。
 
@@ -34,7 +34,7 @@
    - `streamlit==1.65.0`：界面侧（成员 A）需要；本模块测试不直接使用，但项目基础环境包含它。
    - `ddgs==9.16.1`：`search` 的第三级回退来源。
    - 其余只用标准库（`urllib`、`json`、`re`、`os`、`ipaddress`、`socket`），无其他第三方依赖。
-3. 申请 SerpAPI API key 并注入环境变量：`export SERPAPI_API_KEY=<你的key>`（可选；`search` 的首选来源，未配置时自动从下一来源开始）。
+3. 申请 SerpAPI API key 并注入环境变量：`export SERPAPI_API_KEY=<你的key>`（可选；DeepSeek失败或无结果后尝试，未配置时跳过）。
 4. 申请 DeepSeek API key 并注入环境变量：`export DEEPSEEK_API_KEY=<你的key>`。key 只从环境变量读取，绝不提交仓库。
 5. 未配置 key 也可运行：`search` 自动回退 DeepSeek（未配置时跳过）→ `ddgs` → Wikipedia；`download` 自动回退直连 GET。受限网络下 Wikipedia 可能不可达，回退链按「来源失败继续下一来源」处理。
 6. 运行命令统一用占位环境名：`conda run -n <你的环境名> python -m external_tools.test_service`；不用 conda 时，任意 Python 3.10 环境直接 `python -m external_tools.test_service` 等价。
@@ -89,7 +89,7 @@ Scope: web search and data retrieval. Git is provided entirely by C. Call chain:
 | `search` | `query` | — | no | `provider`, `primary`, `backup`, `results`, `attempts` |
 | `download` | `source` | `filename`, `backup_url` | no | `via`, `source`, `title`, `bytes`, `attempts` |
 
-Failure handling mirrors the demo: `search` falls back SerpAPI → DeepSeek Search API → `ddgs` → Wikipedia; `download` falls back DeepSeek Fetch API (Markdown, saved as `.md`) → direct GET (saved as `.txt`), then the optional `backup_url`; when everything fails, the collected errors go into `ToolResult.error`.
+Failure handling mirrors the demo: `search` falls back DeepSeek Search API → SerpAPI → `ddgs` → Wikipedia; `download` uses direct public-page extraction, then raw GET and the backup URL; DeepSeek Fetch is not enabled by this change; when everything fails, the collected errors go into `ToolResult.error`.
 
 **Download access scope**: only public http(s) URLs are accepted — non-http(s) schemes such as `file://`, loopback/localhost/link-local/private addresses (including resolved IPs), and unresolvable hostnames are all rejected; every redirect hop is re-validated with a hop cap; the DeepSeek Fetch channel applies the same URL pre-check. A rejected source is recorded in `attempts` (`via="blocked"`) and the next source is still tried.
 
@@ -107,7 +107,7 @@ Failure handling mirrors the demo: `search` falls back SerpAPI → DeepSeek Sear
    - `streamlit==1.65.0`: needed by the UI side (member A); not used by this module's tests directly, but part of the project's base environment.
    - `ddgs==9.16.1`: the third fallback source for `search`.
    - Everything else is standard library only (`urllib`, `json`, `re`, `os`, `ipaddress`, `socket`) — no further dependencies.
-3. Apply for a SerpAPI API key and inject it as an environment variable: `export SERPAPI_API_KEY=<your key>` (optional; the first-choice `search` source — without it the chain starts from the next source automatically).
+3. Apply for a SerpAPI API key and inject it as an environment variable: `export SERPAPI_API_KEY=<your key>` (optional; tried after DeepSeek fails or returns no results, skipped without a key).
 4. Apply for a DeepSeek API key and inject it as an environment variable: `export DEEPSEEK_API_KEY=<your key>`. Keys are only read from the environment and never committed.
 5. Running without keys also works: `search` falls back DeepSeek (skipped when unconfigured) → `ddgs` → Wikipedia; `download` falls back to a direct GET. On restricted networks Wikipedia may be unreachable — the fallback chain moves to the next source on failure.
 6. Commands use a placeholder env name: `conda run -n <your env name> python -m external_tools.test_service`; without conda, any Python 3.10 environment is equivalent via plain `python -m external_tools.test_service`.

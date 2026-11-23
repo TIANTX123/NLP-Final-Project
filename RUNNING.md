@@ -83,6 +83,8 @@ Agent提出问题时进入相应会话回答；授权操作仍使用“批准/�
 ---
 
 
+搜索可在项目根目录`.env`添加`SERPAPI_API_KEY=你的密钥`，保存后停止并重新启动服务。默认按DeepSeek→SerpAPI→ddgs→Wikipedia尝试，复用现有DEEPSEEK_API_KEY；没有配置的密钥来源自动跳过，失败或无结果再回退，有结果即停止。若同时存在`agents/.env`，该文件优先，根目录配置补充缺项，已设置的进程环境变量优先级最高。
+
 ## v2应用、发布与固定指标
 
 本机已构建应用和Git镜像。其他电脑先启动Docker Desktop，再在项目根目录执行：
@@ -169,7 +171,7 @@ Network response truncation is discarded and converted to a controlled LLM error
 
 Build nlp-c-app:local and nlp-c-git:local with the commands above, then use the existing run_app.py. Apps listen on PORT and persist business records under DATA_DIR. Stop before exporting; reuse app_id for retained data. URLs are local to this Docker host. Agent workspaces, browser preview and application business storage are separate.
 
-Set NLP_GIT_REPOSITORY_URL, NLP_GIT_USERNAME and NLP_GIT_TOKEN only in ignored local configuration to enable approved pushes. The internal HTTPS test does not publish to GitHub. Search keeps the working ddgs/Wikipedia defaults; SerpAPI is optional with SERPAPI_API_KEY.
+Set NLP_GIT_REPOSITORY_URL, NLP_GIT_USERNAME and NLP_GIT_TOKEN only in ignored local configuration to enable approved pushes. The internal HTTPS test does not publish to GitHub. Search uses the existing DeepSeek implementation first (DEEPSEEK_API_KEY), then SerpAPI, ddgs and Wikipedia. Missing-key providers are skipped, and the first nonempty result stops fallback. SerpAPI is optional: add SERPAPI_API_KEY to the project-root .env and restart the service. Existing process variables take precedence, then agents/.env, then root .env for missing values.
 
 Finished tasks show evidence-backed subtask completion rates and elapsed time, with executed and unverified counts listed separately. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified automatically, without manual confirmation controls. No default extra model review is performed. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.
 

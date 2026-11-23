@@ -17,7 +17,8 @@ _ENV_LOADED = False
 def load_local_env(*, force: bool = False) -> Path | None:
     """从 agents/.env 或项目根 .env 加载密钥到 os.environ（不覆盖已有环境变量）。
 
-    本地一次性配置：复制 agents/.env.example 为 agents/.env，填入 DEEPSEEK_API_KEY。
+    本地一次性配置：复制 agents/.env.example 为 agents/.env，填入 DEEPSEEK_API_KEY；搜索可选 SERPAPI_API_KEY。
+    两个文件都存在时按 agents/.env 优先，根 .env 补充缺项；shell 环境变量最高优先。
     agents/.env 已在 .gitignore 中，勿提交。
     """
     global _ENV_LOADED
@@ -37,14 +38,15 @@ def load_local_env(*, force: bool = False) -> Path | None:
             key, _, value = line.partition("=")
             key = key.strip()
             value = value.strip().strip("'").strip('"')
-            if key not in {"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL"}:
+            if key not in {"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "SERPAPI_API_KEY"} or not value:
                 continue
             # 已在 shell 里设置的优先，不覆盖
             if os.environ.get(key, "").strip():
                 continue
             os.environ[key] = value
-        loaded_from = path
-        break
+        if loaded_from is None:
+            loaded_from = path
+        # Continue so the project-root file can supply a missing search key.
 
     _ENV_LOADED = True
     return loaded_from

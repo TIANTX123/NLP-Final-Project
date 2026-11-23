@@ -177,8 +177,8 @@ def _search_wikipedia(query: str, count: int) -> list[dict]:
 
 
 SEARCH_PROVIDERS = (
-    ("serpapi", _search_serpapi),
     ("deepseek", _search_deepseek),
+    ("serpapi", _search_serpapi),
     ("ddgs", _search_ddgs),
     ("wikipedia", _search_wikipedia),
 )
@@ -271,14 +271,17 @@ class RealExternalTools:
     def __init__(self, search_providers=None, fetcher=None, http_get=None):
         # 注入点仅供自检替换，默认即上面的模块级真实来源。
         self._search_providers = (
-            tuple(search_providers) if search_providers is not None else tuple((name, provider) for name, provider in SEARCH_PROVIDERS if name in {"ddgs", "wikipedia"} or (name == "serpapi" and os.environ.get("SERPAPI_API_KEY")))
+            tuple(search_providers) if search_providers is not None else tuple((name, provider) for name, provider in SEARCH_PROVIDERS
+                if name in {"ddgs", "wikipedia"}
+                or (name == "deepseek" and os.environ.get("DEEPSEEK_API_KEY", "").strip())
+                or (name == "serpapi" and os.environ.get("SERPAPI_API_KEY", "").strip()))
         )
         self._fetcher = fetcher if fetcher is not None else _fetch_direct
         self._http_get = http_get if http_get is not None else _http_get
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return (
-            _tool("search", "联网搜索并返回可下载来源：配置SerpAPI后优先，ddgs、Wikipedia依次回退", "query"),
+            _tool("search", "联网搜索并返回可下载来源：按已配置来源依次尝试DeepSeek、SerpAPI、ddgs、Wikipedia；有结果即停止", "query"),
             _tool(
                 "download", "下载数据写入沙箱产物：公开网页文字优先，直连GET兜底；仅接受公网HTTP/HTTPS地址",
                 "source", optional=("filename", "backup_url"),

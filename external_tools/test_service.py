@@ -112,7 +112,7 @@ def test_search_fallback_order():
     assert result.data["attempts"] == [{"provider": "deepseek", "error": "网络不可用"}]
 
 
-def test_search_chain_order_serpapi_first():
+def test_search_chain_order_deepseek_first():
     calls = []
 
     def make(name, rows=None):
@@ -124,18 +124,18 @@ def test_search_chain_order_serpapi_first():
         return provider
 
     chain = (
-        ("serpapi", make("serpapi")),
         ("deepseek", make("deepseek")),
+        ("serpapi", make("serpapi")),
         ("ddgs", make("ddgs")),
         ("wikipedia", make("wikipedia", [{"title": "w", "url": "https://w/1", "snippet": "sw"}])),
     )
     result = RealExternalTools(search_providers=chain).execute(
         make_request("search", query="q"), FakeWorkspace(),
     )
-    assert calls == ["serpapi", "deepseek", "ddgs", "wikipedia"]
+    assert calls == ["deepseek", "serpapi", "ddgs", "wikipedia"]
     assert result.status == "succeeded" and result.data["provider"] == "wikipedia"
     assert result.data["attempts"] == [
-        {"provider": name, "error": f"{name} 不可用"} for name in ("serpapi", "deepseek", "ddgs")
+        {"provider": name, "error": f"{name} 不可用"} for name in ("deepseek", "serpapi", "ddgs")
     ]
 
 
