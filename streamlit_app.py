@@ -11,6 +11,7 @@ import streamlit as st
 
 from contracts import HumanReply, ToolRequest
 from uuid import uuid4
+from evaluation.auto_criteria import auto_case
 from evaluation.metrics import collect_metrics, save_metrics
 from evaluation.service import Criterion, EvaluationCase
 from workflow.bootstrap import USER, build_runtime, update_team
@@ -413,7 +414,11 @@ def show_run(runtime, task_id):
                            mime="application/json", key="run-" + task_id)
     if run.status in FINISHED_TASKS:
         with st.expander("按验收条件检查"):
-            st.caption("任务结束状态不等于质量合格。填写明确条件后，才会计算本任务的规则检查结果。")
+            st.caption("任务结束状态不等于质量合格。可一键自动评估（完成状态机械判定 + LLM 质量评审，质量结果仅展示），或填写明确条件做规则检查。")
+            if st.button("自动评估（完成状态 + LLM 质量）", key="auto-eval-" + task_id):
+                st.session_state.evaluations[task_id] = runtime.evaluator.evaluate_case(
+                    auto_case(task_id, run.goal), run, runtime.services.local_tools.read_evidence)
+                st.rerun()
             with st.form("evaluate-" + task_id):
                 raw = st.text_area("验收条件JSON数组", "[]", key="criteria-" + task_id,
                     help='示例：[{"criterion_id":"file","description":"报告存在","scope":"goal",'

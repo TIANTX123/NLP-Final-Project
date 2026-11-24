@@ -61,7 +61,7 @@ def _parse_title(text: str) -> str:
     return ""
 
 
-def _classify_focus(goal: str) -> str:
+def classify_focus(goal: str) -> str:
     lowered = goal.lower()
     for focus, keywords in FOCUS_KEYWORDS:
         if any(keyword in lowered for keyword in keywords):
@@ -103,7 +103,7 @@ def load_mid_test(directory):
                     f"{case_id}-quality",
                     f"LLM 质量评估：{title or path.stem}",
                     "goal", "quality_llm",
-                    {"title": title, "focus": _classify_focus(goal)},
+                    {"title": title, "focus": classify_focus(goal)},
                 ),
             )
             cases.append(EvaluationCase(case_id, goal, criteria))

@@ -16,6 +16,7 @@ from contracts import (
     AgentSpec, ArtifactRef, Conversation, HumanReply, HumanRequest, Message, Participant,
     TaskRun, TaskUpdate, ToolRecord, ToolRequest, ToolResult,
 )
+from evaluation.auto_criteria import auto_case
 from evaluation.mid_test import load_mid_test
 from evaluation.service import (
     AGENT_IDS, COORDINATOR_ID, USER_ID, CaseResult, Criterion, EvaluationCase, RealEvaluator,
@@ -487,6 +488,54 @@ def test_task_completed_rule():
     result = RealEvaluator().evaluate_case(
         EvaluationCase("c", "目标", (Criterion("done", "完成", "goal", "task_completed", True),)),
         make_completed_run(status="partial", error="推送失败"), read_from({}),
+    )
+    assert not result.goal_passed and "任务状态" in result.checks[0].evidence
+
+
+def test_auto_case_shape():
+    # 自动判据：goal 进 → 判据出，两条 goal-scope 判据，与 Mid_Test 装载器同构。
+    case = auto_case("t1", "Build a room booking system with a dashboard")
+    assert case.case_id == "t1" and case.goal.startswith("Build a room booking")
+    assert {c.rule for c in case.criteria} == {"task_completed", "quality_llm"}
+    assert all(c.scope == "goal" for c in case.criteria)
+    quality = next(c for c in case.criteria if c.rule == "quality_llm")
+    assert quality.expected["focus"] == "software"
+    assert quality.expected["title"] == "t1"  # title 缺省取 case_id
+    named = auto_case("t2", "Produce a news report", title="Initial News Report")
+    quality_named = next(c for c in named.criteria if c.rule == "quality_llm")
+    assert quality_named.expected["title"] == "Initial News Report"
+    assert quality_named.expected["focus"] == "news"
+    assert quality_named.description == "LLM 质量评估：Initial News Report"
+    # focus 归类复用 Mid_Test 的关键词表：未命中归 general。
+    focuses = {
+        "Produce HTML slides for the analysis": "slides",
+        "Simulated investment portfolio": "investment",
+        "整理会议纪要": "general",
+    }
+    for goal, focus in focuses.items():
+        generated = auto_case("c", goal)
+        assert next(c for c in generated.criteria if c.rule == "quality_llm").expected["focus"] == focus
+
+
+def test_auto_case_end_to_end():
+    # 机械完成判定通过即 goal_passed；质量评审仅展示（注入判定失败也不影响）。
+    captured = {}
+
+    def judge(goal, user_inputs, artifacts, expected):
+        captured.update(goal=goal, expected=expected)
+        return False, "质量不达标"
+
+    evaluator = RealEvaluator(judge=judge)
+    case = auto_case("t1", "Build a room booking system")
+    result = evaluator.evaluate_case(case, make_completed_run(), read_from({}))
+    checks = {check.criterion_id: check.passed for check in result.checks}
+    assert checks == {"t1-done": True, "t1-quality": False}
+    assert result.goal_passed and result.failure_reason is None
+    assert result.subtasks_passed == 0 and result.subtasks_total == 0  # 全 goal-scope，不占子任务分母
+    assert captured["goal"] == "目标"  # 评审输入取 run.goal
+    assert captured["expected"]["focus"] == "software"
+    result = evaluator.evaluate_case(
+        case, make_completed_run(status="partial", error="推送失败"), read_from({}),
     )
     assert not result.goal_passed and "任务状态" in result.checks[0].evidence
 

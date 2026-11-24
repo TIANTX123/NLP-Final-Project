@@ -64,6 +64,18 @@ cases, rosters = load_mid_test(mid_test_dir)  # 目录由调用方传入，本�
 summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
 ```
 
+## 验收条件自动生成
+
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` 为任意已结束任务构造默认验收条件：`task_completed` 机械完成判定 + `quality_llm` 质量评审（仅展示，不参与 `goal_passed` 与子任务计数），`focus` 复用 Mid_Test 装载器的关键词归类，`title` 缺省取 `case_id`。应用内「自动评估」一键按钮（`streamlit_app.py` 的"按验收条件检查"）即基于此，无需手写验收条件 JSON；需要自定义 artifact 级机械规则时仍可用手写 JSON 表单覆盖。
+
+```python
+from evaluation.auto_criteria import auto_case
+from evaluation.service import RealEvaluator
+
+case = auto_case(task_id, run.goal)
+result = RealEvaluator().evaluate_case(case, run, read_evidence)
+```
+
 ## 环境说明（复现环境）
 
 > 作者开发机的环境（conda 环境名、密钥注入方式、shell 配置、本地路径等）均为本机专属，不在此记录、也不构成复现前提；请完全按本节从零搭建。
@@ -78,7 +90,7 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | 离线 | 16 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径） |
+| `python -m evaluation.test_evaluator` | 离线 | 19 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径）、auto_case 自动判据（形状与 focus 归类、端到端展示语义） |
 
 兼容 pytest 收集。
 
@@ -150,6 +162,18 @@ cases, rosters = load_mid_test(mid_test_dir)  # directory supplied by the caller
 summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_request, rosters=rosters)
 ```
 
+## Auto acceptance criteria
+
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` builds default acceptance criteria for any finished task: `task_completed` mechanical completion + `quality_llm` display-only quality review (excluded from `goal_passed` and subtask counting), with `focus` classified by the same keywords as the Mid_Test loader; `title` defaults to `case_id`. The app's one-click "Auto Evaluation" button (the per-task acceptance expander in `streamlit_app.py`) is built on it — no hand-written criteria JSON; the manual JSON form remains available for custom artifact-level mechanical rules.
+
+```python
+from evaluation.auto_criteria import auto_case
+from evaluation.service import RealEvaluator
+
+case = auto_case(task_id, run.goal)
+result = RealEvaluator().evaluate_case(case, run, read_evidence)
+```
+
 ## Environment (reproduction)
 
 > The author's development machine setup (conda env name, key injection method, shell config, local paths) is machine-specific and intentionally not documented here; it is not a prerequisite for reproduction. Build from scratch exactly as described in this section.
@@ -164,6 +188,6 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | offline | 16 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path) |
+| `python -m evaluation.test_evaluator` | offline | 19 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path), auto_case defaults (shape & focus classification, end-to-end display semantics) |
 
 Collectable by pytest.
