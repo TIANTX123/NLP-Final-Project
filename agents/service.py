@@ -130,7 +130,8 @@ def validate_arguments_against_schema(arguments: dict[str, Any], schema: dict[st
         if not isinstance(prop, dict):
             continue
         expected = prop.get("type")
-        if isinstance(expected, str) and not _type_matches(expected, value):
+        allowed_types = [expected] if isinstance(expected, str) else expected if isinstance(expected, list) else []
+        if allowed_types and not any(isinstance(kind,str) and _type_matches(kind,value) for kind in allowed_types):
             raise DecisionValidationError(
                 f"参数 {key} 类型应为 {expected}，实际为 {_json_type_name(value)}"
             )

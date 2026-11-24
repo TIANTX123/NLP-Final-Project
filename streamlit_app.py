@@ -138,7 +138,7 @@ def receive_update(runtime, update):
             st.session_state.deliveries[delivery.message_id] = run.task_id
             st.session_state.completed.add(update.task_id)
             try:
-                save_metrics(runtime, update.task_id)
+                save_metrics(runtime, update.task_id, review_documents=True)
             except (OSError, ValueError, TypeError) as error:
                 st.session_state.record_warning = f"指标导出暂未更新：{error}；任务成果已保留。"
 
@@ -317,9 +317,12 @@ def show_metrics(runtime, run):
     completed = report['subtasks_passed']
     total = report['subtasks_total']
     left, right = st.columns(2)
-    left.metric("任务完成率 · 程序检查", f"{completed / total:.0%}" if total else "不适用",
-                help="自动核对已有测试、正式启动和明确的文件规则；失败及未验证项保留在分母。不调用额外模型，不要求人工确认。")
-    left.caption(f"程序检查通过{completed}/{total}项；执行结束{report['subtasks_executed']}项，待验证{report['subtasks_unverified']}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
+    mixed = report['assessment_method'] == 'program_and_model'
+    left.metric("任务完成率 · 综合评测" if mixed else "任务完成率 · 程序检查", f"{completed / total:.0%}" if total else "不适用",
+                help="程序核对实际测试和交付证据；文档子任务在结束时集中评审一次内容并保存依据。失败及未验证项保留在分母；刷新页面不重复调用模型。")
+    left.caption(f"评测通过{completed}/{total}项；执行结束{report['subtasks_executed']}项，待验证{report['subtasks_unverified']}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
+    if mixed:
+        st.caption("文档内容由模型辅助评审，原文引用由程序核对，不代表外部事实已证实。评审耗时：" + f"{report['document_review_seconds']:.1f}秒；评审未完成的子任务保留为未验证。")
     seconds = report['elapsed_seconds']
     right.metric("执行时间", f"{seconds:.1f}秒" if seconds is not None else "未生成最终输出")
     right.caption(f"含人工等待{report['human_wait_seconds']:.1f}秒" +
@@ -331,7 +334,7 @@ def show_metrics(runtime, run):
     waiting = sum(item['goal_status'] == 'unverified' for item in reports)
     st.caption(f"本会话总体目标完成率：{done}/{len(reports)}（{done/len(reports):.0%}），其中{waiting}项待验证。")
     with st.expander("查看验收依据"):
-        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。")
+        st.caption("程序检查和已保存的文档评审依据如下；打开此处不会调用模型或重新执行工具。程序发现的失败不能被模型覆盖；模型通过项必须有可核对的原文引用。证据不足保留为未验证，不需要人工确认。总体目标仍按原验收规则单独统计。")
         if report['subtask_checks']:st.dataframe(report['subtask_checks'],hide_index=True)
         if report['checks']:st.dataframe(report['checks'],hide_index=True)
         else:st.write("尚无明确的总体目标判定规则；不推断整体质量通过。")

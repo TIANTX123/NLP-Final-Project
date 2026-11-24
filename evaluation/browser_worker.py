@@ -75,12 +75,23 @@ def main(payload):
                     page.wait_for_timeout(50)
                 raise ValueError('页面请求未在检查时限内完成。')
 
+            def snapshot():
+                # Capture the failure page, not the old initial DOM. Bounded and best effort.
+                details={'url':page.url}
+                try:details['body']=page.locator('body').inner_text(timeout=1200)[:4000]
+                except Exception:details['body']='页面正文暂时无法读取。'
+                try:
+                    details['controls']=page.locator('input,select,button,textarea').evaluate_all("els=>els.slice(0,60).map(e=>({tag:e.tagName,id:e.id,name:e.name,type:e.type,text:e.innerText.slice(0,300),value:(e.value||'').slice(0,200)}))")
+                except Exception:details['controls']=[]
+                return details
+
             if url:
                 response=page.goto(url,wait_until='domcontentloaded',timeout=8000)
                 html=response.text() if response else ''
                 report['http_status']=response.status if response else None
                 if response and response.status>=400:
-                    return {**report,'status':'failed','reason':'应用首页返回HTTP错误，不能认定页面就绪。'}
+                    return {**report,'status':'failed','reason':'应用首页返回HTTP错误，不能认定页面就绪。',
+                            'failure':dict(phase='initial_load',case_index=0,step_index=0,**snapshot())}
                 if 'html' not in (response.headers.get('content-type','') if response else ''):
                     return {**report,'status':'not_applicable','reason':'首页不是HTML；浏览器交互不适用，仍需API业务测试。'}
             else:
@@ -103,11 +114,25 @@ def main(payload):
             report['loading_placeholders']=page.locator('body *').evaluate_all("els=>els.filter(e=>e.children.length===0&&e.getClientRects().length&&/^(加载中[.。…]*|Loading[.。…]*)$/i.test(e.textContent.trim())).map(e=>e.textContent.trim()).slice(0,10)")
             if report['page_errors'] or report['request_errors'] or any(not c['passed'] for c in report['syntax']) or report['loading_placeholders']:
                 report['status']='failed'
-            for case in payload.get('cases',[]):
+            for case_index,case in enumerate(payload.get('cases',[]),1):
                 item={'name':case['name'],'criterion_ids':case.get('criterion_ids',[]),'status':'passed','assertions':0}
                 response_start=len(observed);expected_responses=[]
+                step_index=0;step=None;phase='case_start'
                 try:
-                    for step in case['steps']:
+                    # The first case is already at the entry page. Subsequent cases
+                    # reset navigation only; never clear cookies, storage or app data.
+                    if case_index>1:
+                        if url:
+                            response=page.goto(url,wait_until='domcontentloaded',timeout=8000)
+                            if not response or response.status>=400:raise ValueError('用例起点首页未成功加载。')
+                        else:
+                            # set_content alone retains the JS global realm; a real
+                            # navigation is required before reloading standalone HTML.
+                            page.goto('about:blank',wait_until='domcontentloaded',timeout=8000)
+                            page.set_content(html,wait_until='domcontentloaded',timeout=8000)
+                        settle_requests()
+                    phase='action'
+                    for step_index,step in enumerate(case['steps'],1):
                         action=step['action']
                         if action=='reload':page.reload(wait_until='domcontentloaded',timeout=8000);continue
                         if action=='assert_response':
@@ -117,7 +142,7 @@ def main(payload):
                                 found=[r for r in observed[response_start:] if r['url']==target and r['method']==step['method'] and r['status']==step['status']]
                                 if found:break
                                 page.wait_for_timeout(50)
-                            if not found:raise ValueError('未观察到本用例预期的HTTP响应。')
+                            if not found:raise ValueError('未观察到本用例预期的HTTP响应；请核对实际path(包括查询参数)、method和status。')
                             expected_responses.extend(found);item['assertions']+=1
                             continue
                         locator=page.locator(step['selector'])
@@ -131,19 +156,28 @@ def main(payload):
                         elif action=='assert_count':
                             from playwright.sync_api import expect
                             expect(locator).to_have_count(step['value'],timeout=3500);item['assertions']+=1
+                    phase='verification'
+                    settle_requests()
                     if not item['assertions']:raise ValueError('Case has no actual assertion.')
                     if report['page_errors']:raise ValueError('Browser JavaScript error.')
                     # Mark only observed, explicitly asserted responses after all
                     # page assertions in the same case have succeeded.
                     for response in expected_responses:response['expected']=True
                     if expected_responses:item['expected_responses']=[dict(r) for r in expected_responses]
-                except Exception as error:item.update(status='failed',error=str(error)[:1400])
+                except Exception as error:
+                    failure=dict(case_index=case_index,case_name=case['name'],phase=phase,
+                                 step_index=step_index,step=step,error_type=type(error).__name__,**snapshot())
+                    item.update(status='failed',error=str(error)[:1400],failure=failure)
+                    report['failure']=failure
                 report['cases'].append(item)
                 if item['status']=='failed':report['status']='failed';break
             report['expected_responses']=[dict(r) for r in observed if r.get('expected')]
             report['request_errors']=[error for error in report['request_errors'] if not error.get('expected',False)]
             if report['page_errors'] or report['request_errors']:
                 report['status']='failed'
+            if report['status']=='failed' and 'failure' not in report:
+                report['failure']=dict(phase='page_check',case_index=len(report['cases']),step_index=0,
+                                       error_type='PageCheckError',**snapshot())
             # Closing the browser may cancel unrelated late requests. Freeze the
             # completed-check snapshot before cleanup can mutate event lists.
             return json.loads(json.dumps(report))

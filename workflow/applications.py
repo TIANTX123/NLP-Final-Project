@@ -50,6 +50,7 @@ class ApplicationTools:
         return getattr(self.delegate, name)
 
     def list_tools(self):
+        from evaluation.browser_checks import cases_schema
         specs = list(self.delegate.list_tools())
         if not any(s.name == 'start_app' for s in specs):
             return tuple(specs)
@@ -58,19 +59,18 @@ class ApplicationTools:
         specs.append(ToolSpec('register_application', '仅协调者：新应用指定唯一publisher_id并生成固定编号；续作不得重新登记。接管已有实例须existing_app_id及用户批准，不迁移或复制业务数据。',
             {'type':'object','properties':{'name':{'type':'string'},'publisher_id':{'type':'string'},'existing_app_id':{'type':'string'}},
              'required':['name','publisher_id'],'additionalProperties':False},False))
-        specs.append(ToolSpec('test_browser', '真实浏览器检查自己的应用。cases为JSON数组，每项name、criterion_ids(可选)、steps。steps支持fill/select/click/reload/assert_text/assert_count；负向HTTP检查用assert_response(path,method,status)，例如POST /api/bookings预期409，且同时断言页面提示；其他动作用selector/value；每例必须有断言。空数组只观察DOM，返回控件信息。写操作仅允许独立测试实例，正式实例只读。结果不足不算验收通过。',
-            {'type':'object','properties':{'app_id':{'type':'string'},'cases':{'type':'string'}},'required':['app_id','cases'],'additionalProperties':False},False))
+        specs.append(ToolSpec('test_browser', '仅用于确需浏览器验证的网页/HTML任务，不用于普通文档。检查自己的应用：cases优先直接传数组，兼容旧JSON字符串；最多8条用例、合计35个动作，每条必须含assert_text或assert_count页面断言。每条从应用首页开始，步骤内部连续；后端业务数据保留，页面临时变量不保留。name、steps必填，criterion_ids为可选字符串数组。fill/select/assert_text的value为字符串，assert_count的value为0至1000整数；click只需selector；reload刷新当前页。assert_response需要path、method、整数status(200至499)，查询参数按实际完整填写；预期4xx仍须同时断言页面提示，5xx不作为通过。正式实例仅允许cases=[]观察页面，任何非空用例均禁止；交互/断言使用purpose=test独立实例。空数组只提供控件，不证明业务验收通过。示例cases=[{"name":"检查标题","steps":[{"action":"assert_count","selector":"h1","value":1}]}]。',
+            {'type':'object','properties':{'app_id':{'type':'string'},'cases':cases_schema()},'required':['app_id','cases'],'additionalProperties':False},False))
         return tuple(specs)
 
     def _browser(self, request, run):
         from dataclasses import asdict, replace
         from local_tools.local_service import _json, _result
-        from evaluation.browser_checks import browser_check, validate_cases
-        cases=json.loads(request.arguments['cases'])
-        validate_cases(cases)
+        from evaluation.browser_checks import browser_check, normalize_cases
+        cases=normalize_cases(request.arguments['cases'])
         formal=next((a for a in self.workflow.applications.values() if a['publisher_id']==request.agent_id and a['runtime_app_id']==request.arguments['app_id']),None)
         if formal and formal['group_id']!=run.group_id:raise PermissionError('该正式应用不属于当前会话。')
-        if formal and cases:raise PermissionError('预约、取消等浏览器动作只允许在独立测试实例运行，不能操作正式业务数据。')
+        if formal and cases:raise PermissionError('正式实例仅允许cases=[]观察页面；任何非空用例(包括只读断言)都须在purpose=test独立实例执行，不能操作正式业务数据。不要重试正式实例的非空用例。')
         encoded=_json(asdict(request))
         with self.delegate._storage.transaction() as db:
             old=db.execute('SELECT request_json,result_json FROM operations WHERE task_id=? AND action_id=?',(request.task_id,request.action_id)).fetchone()
@@ -83,8 +83,12 @@ class ApplicationTools:
         with self.delegate._storage.transaction() as db:db.execute('INSERT INTO operations VALUES (?,?,?,NULL)',(request.task_id,request.action_id,encoded))
         report=browser_check(url=status.data['url'],cases=cases)
         # Observation alone supplies selectors, never a functional test pass.
+        data={'browser':report,**{k:status.data[k] for k in ('code_version','source_manifest') if k in status.data}}
+        if report['status']!='passed':
+            data['error_kind']='browser_check_failed' if report['status']=='failed' else 'browser_unavailable'
+            data['retry_hint']='先查看browser.failure和cases中的具体失败步骤、当前页面与控件；区分测试写法和应用错误后再修正，不盲目重做。'
         result=ToolResult(request.task_id,request.action_id,'succeeded' if report['status']=='passed' else 'failed' if report['status']=='failed' else 'unknown',
-                          {'browser':report},error=None if report['status']=='passed' else report.get('reason','实际页面检查未通过。'))
+                          data,error=None if report['status']=='passed' else report.get('reason','实际页面检查未通过。'))
         with self.delegate._storage.transaction() as db:db.execute('UPDATE operations SET result_json=? WHERE task_id=? AND action_id=?',(_json(asdict(result)),request.task_id,request.action_id))
         return result
 
@@ -150,11 +154,15 @@ class ApplicationTools:
                         app['web_check']['syntax_failed']=sum(not entry['passed'] for entry in report.get('syntax',[]))
                         check=replace(request, action_id=request.action_id+'-web', tool_name='web_readiness', arguments={'app_id':app_id})
                         now= datetime.now(timezone.utc)
-                        checked=ToolResult(request.task_id,check.action_id,'succeeded' if report['status'] in {'passed','not_applicable'} else 'failed' if report['status']=='failed' else 'unknown',{'browser':report})
+                        checked=ToolResult(request.task_id,check.action_id,'succeeded' if report['status'] in {'passed','not_applicable'} else 'failed' if report['status']=='failed' else 'unknown',{'browser':report,**{k:result.data[k] for k in ('code_version','source_manifest') if k in result.data}})
                         wf._record(run,check,checked,now)
             return result
         except (PermissionError, ValueError, KeyError) as error:
-            return ToolResult(request.task_id,request.action_id,'denied',{},error=str(error))
+            data={}
+            if request.tool_name=='test_browser':
+                data={'error_kind':'permission_denied' if isinstance(error,PermissionError) else 'invalid_arguments',
+                      'retry_hint':'遵守实例和会话权限，不重复尝试被禁止的操作。' if isinstance(error,PermissionError) else '按错误指出的字段和位置修正；优先直接传cases数组，不擅自修复或转换参数。'}
+            return ToolResult(request.task_id,request.action_id,'denied',data,error=str(error))
 
     def _register(self, request, run, binding):
         wf=self.workflow

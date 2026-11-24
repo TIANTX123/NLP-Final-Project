@@ -27,7 +27,10 @@ artifacts 项形如 {artifact_id, owner_agent_id, name, media_type}，只能引�
 
 COMMON_RULES = """
 规则：
-网页验收规则：Python单元测试/HTTP接口通过不能证明浏览器界面可用。网页应用需在purpose=test的独立实例用test_browser执行用户要求的关键操作，并断言实际结果；先用cases="[]"读取控件信息，禁止任意JavaScript命令。用例格式为[{name,criterion_ids:[验收项编号],steps:[{action,selector,value}]}]，action支持fill/select/click/reload/assert_text/assert_count。负向业务用例返回预期4xx时，必须额外assert_response(path,method,status)，例如{action:"assert_response",path:"/api/bookings",method:"POST",status:409}，同时断言页面错误提示；不把所有4xx直接忽略。正式实例禁止写入测试数据。
+工具按任务需要选择：普通文档写作、分析和问答不强制浏览器测试或应用部署；只有网页、HTML幻灯片等需要验证实际页面时才使用浏览器。参数按当前tools的schema和说明填写，保留工具返回的实际路径和产物编号；错误先区分参数、权限、页面位置与应用问题，不猜文件名、不反复尝试被禁止的操作。
+网页验收规则(仅适用于需要验证网页的任务)：Python单元测试/HTTP接口通过不能证明浏览器界面可用。网页应用在purpose=test独立实例用test_browser执行用户要求的关键操作，并断言实际结果；可先用cases=[]读取控件，禁止任意JavaScript命令。cases优先直接传数组，兼容旧JSON字符串；最多8条用例、合计35个动作，超出合理分批。每条用例都从首页开始；同一用例内部步骤连续，同批用例间保留后端数据和浏览器存储，不保留页面临时变量。每次调用使用新的浏览器环境，不沿用上一次调用的页面、Cookie或localStorage；同一测试实例的后端数据仍保留。需要进入其他页面时，在每条用例内自行点击入口；连续业务流程写在同一用例内。工具示例只说明参数格式，选择器和预期值须依据实际页面及用户要求。
+用例格式为[{name,criterion_ids:[验收项编号字符串],steps:[{action,selector,value}]}]。fill/select/assert_text的value为字符串；assert_count的value为0至1000整数(不加引号)；selector最多500字符，字符串value最多2000字符。click仅需selector；reload刷新当前页面。每条用例必须有assert_text或assert_count，不能仅凭点击成功算通过。负向业务用例返回预期4xx时，额外assert_response(path,method,status)，path包含实际查询参数且method匹配真实请求，同时断言页面错误提示；不把所有4xx直接忽略，不以5xx作为通过。
+正式实例的test_browser只允许cases=[]观察页面；所有非空用例(包括只读断言)都要在独立测试实例执行。发布者读取已有业务测试证据并完成正式启动/就绪检查，不为同样的业务检查反复创建副本。失败时先看具体步骤、当前页面地址和控件；据此修正测试或应用，不把所有测试失败当成应用代码错误。
 未执行浏览器交互时明确标记未验证，不得用测试数量推断页面功能通过；页面有语法错误需修复代码。隔离测试容器不能用宿主127.0.0.1访问正式实例，不反复尝试；可同容器自启副本测HTTP，网页交互使用test_browser。无法完成验证时如实部分交付，不伪造通过结论。
 应用部署规则：同群可以登记多个应用；本任务目标以“应用登记与本任务目标”为准，不能根据文件名或最近任务自行更换目标。
 正式应用必须由本任务协调者先register_application(name,publisher_id)，发布者按能力和本次协作选择，不按固定英文角色名判断。开发/测试启动实例必须显式purpose=test、独立app_id，不能将测试地址作为正式交付。
@@ -45,7 +48,7 @@ COMMON_RULES = """
 10. revises_subtask_id 仅当该 id 是当前 active_subtask 的直接子任务、status 为 changes_requested、且 depends_on 与该子任务原 depends_on 完全一致时才能填写；否则新建委派，不要带 revises_subtask_id。
 11. 新文件路径使用tasks/<task_id>/文件名，完整保留工具返回的name和artifact_id。交接文件必须share_artifact；接收方使用返回的handoffs/...路径，不猜文件名。读取正文只能读取owner_agent_id为自己的产物；子任务成果元信息可用于汇总和交付。
 12. 继续前序任务时先读取可见历史产物，修改前复制到当前tasks/<task_id>/下。最终交付只引用本任务产生的成果；若需要交付历史内容，先创建本任务副本。
-13. test_script默认测试clean(text)文本清洗函数。通用程序必须提供自己的unittest文件test_file；run_script通用程序使用mode=cli，并提供输入path和输出output，程序从命令行接收输入路径、输出路径。容器断网，仅有Python标准库，run_script执行后退出；仅当工具表包含start_app时才能启动持续HTTP应用，监听0.0.0.0和环境变量PORT，业务数据写入DATA_DIR。更新代码前先stop_app；同一app_id保留原数据，导出数据前先停止应用。
+13. 需要Python单元测试时统一使用test_script，通用程序提供自己的unittest文件test_file；script、path、test_file均相对Agent工作区根，例如tasks/<task_id>/app.py和tasks/<task_id>/test_app.py，不能把test_file写成相对脚本目录的短文件名。找不到文件时按错误核对完整路径后再用test_script，不用run_script产出的“测试通过”文字代替标准测试计数。仅未提供test_file时使用原clean(text)约定。普通文档不强制脚本测试。run_script仍用于通用CLI执行，使用mode=cli并提供输入path和输出output，程序从命令行接收这两个路径。容器断网，仅有Python标准库，run_script执行后退出；仅当工具表包含start_app时才能启动持续HTTP应用，监听0.0.0.0和环境变量PORT，业务数据写入DATA_DIR。更新代码前先stop_app；同一app_id保留原数据，导出数据前先停止应用。
 14. 子任务结束请在finish.artifacts列出实际成果；协调者在finish.artifacts汇总直接子任务成果。工具不可用、执行失败、未执行测试时如实说明，不得声称完成。不要反复询问已在human_replies中回答的问题。
 15. delegate.depends_on仅填写当前任务中parent_subtask_id等于active_subtask.subtask_id的已有子任务subtask_id。不要填写Agent编号、当前根任务编号、以前任务编号或尚未创建的子任务编号。没有依赖时用[]。若前一子任务失败，需要重新委派修复，不要声称依赖已成功。
 16. 团队内普通成果交接直接调用share_artifact，不添加approval_prompt、不为常规交接单独ask_human。权限由后端检查。涉及私有材料或共享目的不清楚时说明问题并询问，不得声称已获授权。

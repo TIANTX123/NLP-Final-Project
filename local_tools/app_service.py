@@ -73,7 +73,13 @@ class AppService:
                     ref = workspace._write(db, args["output"], content, "create", request.task_id)
                 return ToolResult(request.task_id, request.action_id, "succeeded",
                                   {"app_id": app_id, "source_path": args["path"]}, (ref,))
-            return ToolResult(request.task_id, request.action_id, "succeeded", result)
+            return ToolResult(request.task_id, request.action_id, "succeeded", dict(result,**self._provenance(row)))
+
+    @staticmethod
+    def _provenance(row):
+        from local_tools.provenance import source_manifest
+        spec=json.loads(row['spec_json'])
+        return {'code_version':row['fingerprint'],'source_manifest':source_manifest({p:base64.b64decode(v) for p,v in spec['files'].items()})}
 
     def _start(self, workspace, request, row):
         args = request.arguments
@@ -112,4 +118,4 @@ class AppService:
             db.execute("UPDATE applications SET initialized=1 WHERE agent_id=? AND app_id=?",
                        (workspace.agent_id, args["app_id"]))
         row["initialized"] = 1
-        return self.runner.start(row, spec)
+        return dict(self.runner.start(row, spec),**self._provenance(row))

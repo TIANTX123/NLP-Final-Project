@@ -1,4 +1,4 @@
-"""Automatic, evidence-based metrics. No extra model call, no tool re-execution."""
+"""Evidence-based metrics: read-only collection, optional one-shot document review at completion."""
 from dataclasses import asdict
 import json
 import os
@@ -8,7 +8,7 @@ from uuid import uuid4
 from evaluation.service import Criterion, EvaluationCase
 
 
-def collect_metrics(runtime, task_id):
+def collect_metrics(runtime, task_id, *, _review_documents=False):
     """Receive the authenticated TaskRun; return counters plus explicit acceptance evidence."""
     run = runtime.workflow.get_run(task_id)
     steps = [step for step in run.subtasks if step.parent_subtask_id is not None]
@@ -17,6 +17,7 @@ def collect_metrics(runtime, task_id):
     application_bound=bool(binding.get('application_id'))
     planned = getattr(runtime.workflow, 'acceptance', {}).get(task_id, ())
     cache={}
+    origins={}
     def read_artifact(ref):
         # Read canonical immutable bytes, never execute files or refresh apps.
         if ref.artifact_id not in cache:
@@ -24,9 +25,21 @@ def collect_metrics(runtime, task_id):
                 stored,content,origin=runtime.services.local_tools._storage.artifact(db,ref.artifact_id)
             if stored!=ref or origin not in (None,task_id):raise PermissionError('产物来源不属于本任务。')
             cache[ref.artifact_id]=content
+            origins[ref.artifact_id]=origin
         return cache[ref.artifact_id]
+    def read_document(ref):
+        content = read_artifact(ref)
+        if origins[ref.artifact_id] != task_id:
+            raise PermissionError('文档评审必须具有明确的本任务来源。')
+        return content
     formal=getattr(runtime.workflow,'applications',{}).get(binding.get('application_id'))
     rows=subtasks(run,application_bound=application_bound,criteria=planned,read_artifact=read_artifact,formal_application=formal)
+    from evaluation.document_review import prepare, read_cached, run_once, merge
+    rows, payload, fingerprint, within_limit = prepare(run, rows, read_document)
+    review = read_cached(runtime, task_id, fingerprint) if payload['subtasks'] else None
+    if _review_documents:
+        review = run_once(runtime, run, payload, fingerprint, within_limit)
+    rows = merge(rows, payload, review)
     passed=sum(row['status']=='passed' for row in rows)
     _,web,web_failed,browser_cases,mapped=browser_evidence(run)
     checks = []
@@ -67,13 +80,15 @@ def collect_metrics(runtime, task_id):
                 subtask_completion_rate=passed/len(steps) if steps else None,
                 elapsed_seconds=elapsed, observed_seconds=duration,
                 human_wait_seconds=run.human_wait_seconds, checks=checks,
-                assessment_method='local_rules',
-                subtask_basis='Actual delegated subtasks excluding root; only local-rule checks count; historical human flags never count. Unverified steps stay in the denominator.')
+                assessment_method='program_and_model' if any(r['method']=='program_and_model' for r in rows) else 'local_rules',
+                document_review_status=review.get('status') if review else 'not_run',
+                document_review_seconds=review.get('elapsed_seconds',0.0) if review else 0.0,
+                subtask_basis='Actual delegated subtasks excluding root; local checks plus one cached content review for eligible document steps. Program failures take precedence. Unverified steps stay in the denominator. Model review is not independent external fact verification.')
 
 
-def save_metrics(runtime, task_id):
+def save_metrics(runtime, task_id, *, review_documents=False):
     """Persist per-task metrics and same-conversation totals, including failed/unknown cases."""
-    report = collect_metrics(runtime, task_id)
+    report = collect_metrics(runtime, task_id, _review_documents=review_documents)
     directory = runtime.root / 'tasks' / task_id
     directory.mkdir(parents=True, exist_ok=True)
     _write(directory / 'metrics.json', report)

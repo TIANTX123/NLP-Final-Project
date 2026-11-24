@@ -30,7 +30,7 @@ TOOLS = {
     "share_artifact": ("将拥有的产物副本交给已配置的接收 Agent，不覆盖同名文件。",
                        ("artifact_id", "receiver")),
     "inspect_input": ("统计 UTF-8 文本的行数、空行、空白和大小写情况。", ("path",)),
-    "test_script": ("在断网容器中真实测试脚本。默认验证 clean(text) 清洗约定；test_file 可指定 unittest 文件。",
+    "test_script": ("Python单元测试的标准入口，返回真实结构化测试计数。通用程序须传test_file；script、path、test_file均相对Agent工作区根，不能相对脚本目录。例如script=tasks/<task_id>/app.py，path和test_file均为tasks/<task_id>/test_app.py。子目录中的测试文件不能只写test_app.py，不用run_script报告文字代替计数。仅不传test_file时使用原clean(text)约定。",
                     ("script", "path")),
     "run_script": ("在断网容器运行脚本并交付指定输出。默认调用 clean(text)；mode=cli 按脚本、输入路径、输出路径运行。",
                    ("script", "path")),
@@ -297,8 +297,18 @@ class FileLocalTools:
                 raise ValueError("输出不能覆盖本次运行的脚本或输入。")
             config["output"] = output
         with self._storage.transaction():
-            files = workspace._execution_snapshot(script, (input_path, *((test_file,) if test_file else ())),
-                                                  args.get("files"), None if testing else output)
+            try:
+                files = workspace._execution_snapshot(script, (input_path, *((test_file,) if test_file else ())),
+                                                      args.get("files"), None if testing else output)
+            except FileNotFoundError as error:
+                required={'script':script,'path':input_path,**({'test_file':test_file} if test_file else {})}
+                for field,relative in required.items():
+                    try:workspace._read_file(relative)
+                    except FileNotFoundError:
+                        hint=(f'；若测试文件与脚本同目录，请明确传{(Path(script).parent / Path(relative).name).as_posix()}'
+                              if field=='test_file' and '/' not in relative else '')
+                        raise FileNotFoundError(f'{request.tool_name}.{field}找不到工作区文件：{relative}。路径必须相对Agent工作区根，不相对脚本目录{hint}；本次未执行，不自动改选文件。') from error
+                raise
         for path in (script, input_path, *((test_file,) if test_file else ())):
             if path not in files:
                 raise FileNotFoundError(f"执行所需文件不存在：{path}")
@@ -306,6 +316,10 @@ class FileLocalTools:
                                      max_file_bytes=workspace._max_file_bytes)
         command = execution.command
         data = asdict(command)
+        from local_tools.provenance import source_manifest,source_version
+        tracked={name:content for name,content in files.items() if Path(name).suffix.lower() in {'.py','.js','.html','.css','.json','.toml','.ini','.cfg'} or name in {script,input_path,test_file}}
+        data['source_manifest']=source_manifest(tracked)
+        data['code_version']=source_version(data['source_manifest'])
         if testing:
             metadata = execution.metadata
             keys = ("tests_run", "tests_passed", "tests_failed", "tests_errors", "tests_skipped",

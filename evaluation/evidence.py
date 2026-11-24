@@ -1,15 +1,25 @@
 """Read existing task evidence only. No model, browser launch, tool execution or human verdict."""
+import json
+
+
+def _cases_key(value):
+    # Native arrays and legacy JSON strings identify the same test plan.
+    if isinstance(value,str):
+        try:value=json.loads(value)
+        except ValueError:return value
+    return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 
 
 def evidence(run, *, per_step=False):
     latest={}
     records=getattr(run,'tool_records',getattr(run,'operations',()))
     delivered={a.artifact_id for a in getattr(run,'artifacts',())}
-    for record in records:
+    from evaluation.retest import current_records
+    for record in current_records(records):
         if record.request.tool_name=='html_readiness' and getattr(run,'status',None)=='completed' and record.request.arguments.get('artifact_id') not in delivered:continue
         if record.request.tool_name not in {'test_browser','web_readiness','html_readiness','test_script','run_script'}:continue
         args=record.request.arguments
-        key=(record.request.subtask_id if per_step else None,record.request.agent_id,record.request.tool_name,args.get('app_id'),args.get('artifact_id'),args.get('script'),args.get('test_file'),args.get('cases'))
+        key=(record.request.subtask_id if per_step else None,record.request.agent_id,record.request.tool_name,args.get('app_id'),args.get('artifact_id'),args.get('script'),args.get('test_file'),_cases_key(args.get('cases')))
         latest[key]=record
     return list(latest.values())
 
@@ -68,11 +78,13 @@ def subtasks(run, overrides=None, application_bound=False, *, criteria=(), read_
                        and type(result.data.get('tests_run')) is int and result.data['tests_run']>=result.data['tests_passed']
                        and all(result.data.get(k)==0 for k in ('tests_failed','tests_errors')))
                 checks.append(dict(kind='script_test',status='passed' if valid else 'failed' if result.status in {'failed','denied'} else 'unverified',
-                    evidence='真实脚本测试通过；仅覆盖该测试，不代表网页交互通过。' if valid else '脚本测试未通过或缺少完整实际测试计数。'))
+                    evidence='真实脚本测试通过；仅覆盖该测试，不代表网页交互通过。' if valid else '代码已变化，需要使用test_script复测当前版本。' if result.data.get('stale_evidence') else '脚本测试未通过或缺少完整实际测试计数。'))
             elif record.request.tool_name in {'test_browser','html_readiness','web_readiness'}:
                 report=result.data.get('browser',{})
                 if report.get('status')=='failed':
                     checks.append(dict(kind='browser',status='failed',evidence='该子任务实际页面或浏览器检查失败。'))
+                elif report.get('status')=='unverified':
+                    checks.append(dict(kind='browser',status='unverified',evidence=report.get('reason') or '该子任务浏览器检查未完成。'))
                 elif record.request.tool_name=='test_browser' and report.get('cases'):
                     passed=(result.status=='succeeded' and report.get('status')=='passed'
                             and all(c.get('status')=='passed' and c.get('assertions',0)>0 for c in report['cases']))
