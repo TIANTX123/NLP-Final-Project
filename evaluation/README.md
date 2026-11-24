@@ -21,7 +21,7 @@
 | `artifact_equals` | `{"name": ..., "text": ...}` | 产物经 `read_evidence` 读取、UTF-8 解码后与 `text` 完全一致 |
 | `artifact_contains` | `{"name": ..., "text": ...}` | 产物文本包含 `text` |
 | `artifact_exists` | `{"name": ...}` 或名字符串 | `run.artifacts` 中存在同名产物 |
-| `quality_llm` | `{"title": ..., "focus": ...}`（focus：software / news / investment / slides / general） | **仅展示，不参与 `goal_passed` 与子任务计数**。输入 = goal + 用户输入（`run.messages` 中 user 的消息）+ 产物全文（经 `read_evidence` 读取），DeepSeek 独立评估，输出 JSON 判定与证据；`focus` 决定验收重点提示（对应四类验收点：预约功能 / 新闻事实来源 / 投资依据风险 / HTML 幻灯片内容与翻页）。评估失败 fail-closed（该检查记未通过、附原因），机械判定不受影响 |
+| `quality_llm` | `{"title": ..., "focus": ...}`（focus：software / news / investment / slides / general） | **仅展示，不参与 `goal_passed` 与子任务计数**。输入 = goal + 用户输入（`run.messages` 中 user 的消息）+ 产物全文（经 `read_evidence` 读取），DeepSeek 独立评估，输出 JSON 判定与证据；`focus` 决定验收重点提示（对应四类验收点：预约功能 / 新闻事实来源 / 投资依据风险 / HTML 幻灯片内容与翻页）。评估失败 fail-closed（该检查记未通过、附原因），机械判定不受影响。输入装配产物优先：产物先占预算（每文件 6000 字符、总量 40000），群聊/工具证据（同群续作含前序任务历史）每条截 200 字符、总量另限 4000，仅作背景排在产物之后；交付判定以产物小节为准，对话中提到的其他文件不构成交付证据 |
 
 词表只增不改：新增规则不影响现有机械规则，课程发布的封闭测试集零改动可跑。质量评审可注入：`RealEvaluator(judge=...)` 替换评审函数供离线自检。
 
@@ -90,7 +90,7 @@ result = RealEvaluator().evaluate_case(case, run, read_evidence)
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | 离线 | 19 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径）、auto_case 自动判据（形状与 focus 归类、端到端展示语义） |
+| `python -m evaluation.test_evaluator` | 离线 | 20 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径）、auto_case 自动判据（形状与 focus 归类、端到端展示语义）、质量上下文装配（产物优先、群聊仅作背景排在产物之后） |
 
 兼容 pytest 收集。
 
@@ -119,7 +119,7 @@ Scope: run-evidence verification and batch metrics. The five dataclasses (`Crite
 | `artifact_equals` | `{"name": ..., "text": ...}` | artifact read via `read_evidence`, UTF-8 decoded, exactly equals `text` |
 | `artifact_contains` | `{"name": ..., "text": ...}` | artifact text contains `text` |
 | `artifact_exists` | `{"name": ...}` or a name string | `run.artifacts` contains an artifact with that name |
-| `quality_llm` | `{"title": ..., "focus": ...}` (focus: software / news / investment / slides / general) | **Display-only: excluded from `goal_passed` and subtask counting.** Input = goal + user inputs (user messages in `run.messages`) + full artifact texts (via `read_evidence`); judged independently by DeepSeek, returning a JSON verdict with evidence. `focus` selects the acceptance-point hint (four agreed points: booking function / news facts & sources / investment rationale & risks / HTML slide content & pagination). Evaluation failures fail closed (the check records failed with a reason); mechanical verdicts are unaffected |
+| `quality_llm` | `{"title": ..., "focus": ...}` (focus: software / news / investment / slides / general) | **Display-only: excluded from `goal_passed` and subtask counting.** Input = goal + user inputs (user messages in `run.messages`) + full artifact texts (via `read_evidence`); judged independently by DeepSeek, returning a JSON verdict with evidence. `focus` selects the acceptance-point hint (four agreed points: booking function / news facts & sources / investment rationale & risks / HTML slide content & pagination). Evaluation failures fail closed (the check records failed with a reason); mechanical verdicts are unaffected. Input assembly is artifacts-first: artifacts claim the budget first (6000 chars each, 40000 total); chat/tool evidence — which under same-group continuation includes earlier tasks — is capped per message and at 4000 chars total, placed after the artifacts as background only. Delivery verdicts are based on the artifact sections; filenames mentioned in chat do not count as deliverables |
 
 The vocabulary only grows: new rules do not change the existing mechanical ones, and the course's closed test set runs unmodified. Quality judging is injectable: `RealEvaluator(judge=...)` replaces the judge for offline self-checks.
 
@@ -188,6 +188,6 @@ result = RealEvaluator().evaluate_case(case, run, read_evidence)
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | offline | 19 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path), auto_case defaults (shape & focus classification, end-to-end display semantics) |
+| `python -m evaluation.test_evaluator` | offline | 20 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path), auto_case defaults (shape & focus classification, end-to-end display semantics), quality context assembly (artifacts first, chat as background after them) |
 
 Collectable by pytest.

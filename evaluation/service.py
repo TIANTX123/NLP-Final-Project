@@ -141,7 +141,9 @@ QUALITY_API_BASE = "https://api.deepseek.com"
 QUALITY_MODEL = "deepseek-chat"
 QUALITY_TIMEOUT_SECONDS = 60.0
 QUALITY_MAX_ARTIFACT_CHARS = 6000
-QUALITY_MAX_TOTAL_CHARS = 24000
+QUALITY_MAX_TOTAL_CHARS = 40000
+# 群聊/工具证据上限：同群续作的历史含前序任务记录，只作背景、排在产物之后。
+QUALITY_MAX_CONTEXT_CHARS = 4000
 
 # 四类验收点与 NewTask 商定内容一一对应（focus 由 Mid_Test 装载器归类）。
 FOCUS_ACCEPTANCE_POINTS = {
@@ -361,16 +363,15 @@ class RealEvaluator:
 
     def _quality_check(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[bool, str]:
         # 质量评估失败 fail-closed：该检查记未通过，机械判定与整体指标不受影响。
+        # 产物优先占预算：同群续作的群聊里含前序任务记录，只作背景且排在产物之后，
+        # 避免历史对话挤占额度导致交付物被截断、评审把聊天里的文件名误当交付清单。
         try:
             user_inputs = [
                 message.text for message in run.messages
                 if message.sender_id == self.user_id and message.text
             ]
-            history = "\n".join(f"{m.sender_id}: {m.text}" for m in run.messages)
-            tools = "\n".join(f"{r.request.agent_id} {r.request.tool_name}: {r.result.status}; {r.result.data}" for r in run.tool_records)
-            context = ("### 获准评测的对话与工具证据\n" + history + "\n" + tools)[:8000]
-            sections = [context]
-            budget = QUALITY_MAX_TOTAL_CHARS - len(context)
+            sections = ["（判定交付内容以本节文件为准；对话中提到的其他文件（如前序任务产物）不属于本任务交付。）"]
+            budget = QUALITY_MAX_TOTAL_CHARS
             for ref in run.artifacts:
                 if budget <= 0:
                     sections.append("（其余产物因长度上限省略）")
@@ -385,6 +386,12 @@ class RealEvaluator:
                     clipped += "\n（因长度上限截断）"
                 sections.append(clipped)
                 budget -= len(clipped)
+            history = "\n".join(f"{m.sender_id}: {(m.text or '')[:200]}" for m in run.messages)
+            tools = "\n".join(f"{r.request.agent_id} {r.request.tool_name}: {r.result.status}; {str(r.result.data)[:300]}" for r in run.tool_records)
+            context = ("### 群聊与工具证据（含前序任务历史，仅作背景，不作为本任务交付证据）\n"
+                       + history + "\n" + tools)[:QUALITY_MAX_CONTEXT_CHARS]
+            if budget > 0:
+                sections.append(context)
             passed, evidence = self._judge(
                 run.goal, user_inputs, "\n\n".join(sections), criterion.expected,
             )

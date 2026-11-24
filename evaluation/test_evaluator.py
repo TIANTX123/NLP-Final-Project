@@ -540,6 +540,37 @@ def test_auto_case_end_to_end():
     assert not result.goal_passed and "任务状态" in result.checks[0].evidence
 
 
+def test_quality_context_artifacts_first():
+    # 同群续作的长群聊（含前序任务记录）只作背景：产物优先占预算、全文不截断，历史排在其后。
+    captured = {}
+
+    def judge(goal, user_inputs, artifacts, expected):
+        captured["artifacts"] = artifacts
+        return True, "成稿与目标相符"
+
+    messages = tuple(
+        Message(f"m{i}", "conv", "chief_editor",
+                f"前序任务已交付 article_main.md 第{i}部分。" + "港科大背景" * 100)
+        for i in range(40)
+    )
+    marker = "TASK2_FINAL_ARTICLE_DETECTOR_FACT_CHECK"
+    result = RealEvaluator(judge=judge).evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("q", "质量评估", "goal", "quality_llm", {"focus": "news"}),
+        )),
+        make_completed_run(messages=messages, artifacts=make_artifacts()),
+        read_from({"art-1": f"# 核查文章\n{marker}\n结论有据可查。".encode("utf-8")}),
+    )
+    blob = captured["artifacts"]
+    assert marker in blob  # 产物全文未被历史挤占截断
+    assert blob.index(marker) < blob.index("群聊与工具证据")  # 产物在背景上下文之前
+    assert "不属于本任务交付" in blob  # 交付权威性声明在输入中
+    history_lines = [line for line in blob.splitlines() if line.startswith("chief_editor:")]
+    assert history_lines and all(len(line) <= 250 for line in history_lines)  # 每条历史已截断
+    assert result.checks[0].passed  # judge 判定通过（仅展示）
+    assert not result.goal_passed  # 无机械检查项时不构成 goal 通过，质量判定不影响
+
+
 def main():
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
     for test in tests:
