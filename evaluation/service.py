@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from contracts import HumanReply, HumanRequest, JSONValue, Participant, TaskRun
+from evaluation.quality_input import (
+    SEPARATOR_TOKENS, ArtifactText, artifact_sections, estimate_tokens, history_sections, tool_sections,
+)
 from workflow.engine import Workflow
 
 
@@ -140,10 +143,14 @@ QUALITY_RULES = frozenset({"quality_llm"})
 QUALITY_API_BASE = "https://api.deepseek.com"
 QUALITY_MODEL = "deepseek-chat"
 QUALITY_TIMEOUT_SECONDS = 60.0
-QUALITY_MAX_ARTIFACT_CHARS = 6000
-QUALITY_MAX_TOTAL_CHARS = 40000
-# 群聊/工具证据上限：同群续作的历史含前序任务记录，只作背景、排在产物之后。
-QUALITY_MAX_CONTEXT_CHARS = 4000
+# 质量评审输入按 token 预算装配（换算比例见 evaluation/quality_input.py）。执行记录与群聊先于产物
+# 装配：产物再大、同群续作的群聊再长，也挤不掉"是否实际执行"的证据；它们没用完的额度让给产物。
+QUALITY_MAX_INPUT_TOKENS = 48000   # 产物、执行记录与群聊三段的总量；任务目标、用户输入与固定标题另计
+QUALITY_BUDGET_ENV = "NLP_QUALITY_MAX_INPUT_TOKENS"   # 环境变量覆盖；构造参数 max_input_tokens 优先
+QUALITY_TOOL_RECORD_TOKENS = 4000   # 执行记录额度上限，不超过总预算的一半
+QUALITY_HISTORY_TOKENS = 2000       # 群聊额度上限，不超过总预算的四分之一
+QUALITY_DELIVERY_NOTE = "（判定交付内容以本节文件为准；对话中提到的其他文件（如前序任务产物）不属于本任务交付。）"
+QUALITY_BACKGROUND_TITLE = "### 群聊与工具证据（工具执行记录反映是否实际执行；群聊含前序任务历史，最近的在前，仅作背景，不作为本任务交付证据）"
 
 # 四类验收点与 NewTask 商定内容一一对应（focus 由 Mid_Test 装载器归类）。
 FOCUS_ACCEPTANCE_POINTS = {
@@ -209,14 +216,30 @@ def _expected_fields(expected: JSONValue):
     return expected, None
 
 
+def _input_budget(value):
+    """质量评审输入的 token 预算：构造参数 > 环境变量 > 默认值；空值或非法值跳过。"""
+    for candidate in (value, os.environ.get(QUALITY_BUDGET_ENV)):
+        if candidate is None or not str(candidate).strip():
+            continue
+        try:
+            number = int(candidate)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            return number
+    return QUALITY_MAX_INPUT_TOKENS
+
+
 class RealEvaluator:
     """规则评测实现：驱动 workflow 跑完每条用例，再按 criteria 核验证据。"""
 
-    def __init__(self, judge=None, *, agent_ids=AGENT_IDS, coordinator_id=COORDINATOR_ID, user_id=USER_ID):
+    def __init__(self, judge=None, *, agent_ids=AGENT_IDS, coordinator_id=COORDINATOR_ID, user_id=USER_ID,
+                 max_input_tokens=None):
         self.agent_ids = tuple(agent_ids)
         self.coordinator_id, self.user_id = coordinator_id, user_id
         # 注入点仅供离线自检替换；默认 DeepSeek 独立质量评估。
         self._judge = judge if judge is not None else _deepseek_quality_judge
+        self.max_input_tokens = _input_budget(max_input_tokens)
 
     def run_suite(
         self,
@@ -363,35 +386,33 @@ class RealEvaluator:
 
     def _quality_check(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[bool, str]:
         # 质量评估失败 fail-closed：该检查记未通过，机械判定与整体指标不受影响。
-        # 产物优先占预算：同群续作的群聊里含前序任务记录，只作背景且排在产物之后，
-        # 避免历史对话挤占额度导致交付物被截断、评审把聊天里的文件名误当交付清单。
+        # 输入按优先级装配：执行记录（每组只留最后一次实际执行）与群聊（最近的在前）先按各自上限
+        # 装好，同群续作的历史再长也挤不掉执行证据；产物（副本只送一次，放得下则全文）拿剩余额度的全部。
         try:
             user_inputs = [
                 message.text for message in run.messages
                 if message.sender_id == self.user_id and message.text
             ]
-            sections = ["（判定交付内容以本节文件为准；对话中提到的其他文件（如前序任务产物）不属于本任务交付。）"]
-            budget = QUALITY_MAX_TOTAL_CHARS
+            total = self.max_input_tokens
+            tool = tool_sections(run.tool_records, min(QUALITY_TOOL_RECORD_TOKENS, total // 2))
+            history = history_sections(run.messages, self.user_id, min(QUALITY_HISTORY_TOKENS, total // 4))
+            background = sum(estimate_tokens(text) + SEPARATOR_TOKENS for text in (*tool, *history))
+            # 任务目标、用户输入与两处固定标题原样全量送出，不参与裁剪。
+            fixed = (run.goal or "", *user_inputs, QUALITY_DELIVERY_NOTE, QUALITY_BACKGROUND_TITLE)
+            spent = sum(estimate_tokens(text) for text in fixed) + SEPARATOR_TOKENS
+            files = []
             for ref in run.artifacts:
-                if budget <= 0:
-                    sections.append("（其余产物因长度上限省略）")
-                    break
                 try:
-                    content = read_evidence(run.task_id, ref.artifact_id).decode("utf-8")
+                    text = read_evidence(run.task_id, ref.artifact_id).decode("utf-8")
                 except (KeyError, OSError, PermissionError, UnicodeDecodeError, ValueError) as error:
-                    content = f"（产物不可读：{error}）"
-                section = f"### {ref.name}\n{content[:QUALITY_MAX_ARTIFACT_CHARS]}" + ("\n（该文件已截断，未展示部分不能认定通过）" if len(content) > QUALITY_MAX_ARTIFACT_CHARS else "")
-                clipped = section[:budget]
-                if len(clipped) < len(section):
-                    clipped += "\n（因长度上限截断）"
-                sections.append(clipped)
-                budget -= len(clipped)
-            history = "\n".join(f"{m.sender_id}: {(m.text or '')[:200]}" for m in run.messages)
-            tools = "\n".join(f"{r.request.agent_id} {r.request.tool_name}: {r.result.status}; {str(r.result.data)[:300]}" for r in run.tool_records)
-            context = ("### 群聊与工具证据（含前序任务历史，仅作背景，不作为本任务交付证据）\n"
-                       + history + "\n" + tools)[:QUALITY_MAX_CONTEXT_CHARS]
-            if budget > 0:
-                sections.append(context)
+                    files.append(ArtifactText(ref.name, None, str(error)))
+                else:
+                    files.append(ArtifactText(ref.name, text))
+            sections = [QUALITY_DELIVERY_NOTE]
+            sections.extend(artifact_sections(files, total - spent - background))
+            sections.append(QUALITY_BACKGROUND_TITLE)
+            sections.extend(tool)
+            sections.extend(history)
             passed, evidence = self._judge(
                 run.goal, user_inputs, "\n\n".join(sections), criterion.expected,
             )

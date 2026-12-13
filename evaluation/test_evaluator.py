@@ -5,6 +5,8 @@
 也兼容 pytest 收集。全部用例离线：workflow 用假实现，不发网络请求。
 """
 
+import os
+import random
 import sys
 import tempfile
 from datetime import datetime, timedelta
@@ -18,6 +20,9 @@ from contracts import (
 )
 from evaluation.auto_criteria import auto_case
 from evaluation.mid_test import load_mid_test
+from evaluation.quality_input import (
+    SEPARATOR_TOKENS, ArtifactText, allocate, artifact_sections, dedupe, estimate_tokens, execution_records,
+)
 from evaluation.service import (
     AGENT_IDS, COORDINATOR_ID, USER_ID, CaseResult, Criterion, EvaluationCase, RealEvaluator,
 )
@@ -420,15 +425,48 @@ def test_summarize():
     assert abs(summary.subtask_completion_rate - 2 / 3) < 1e-9
 
 
-def make_completed_run(messages=(), artifacts=(), status="completed", error=None):
+def make_completed_run(messages=(), artifacts=(), status="completed", error=None, tool_records=()):
     return TaskRun(
         task_id="t", goal="目标", status=status,
         assigned_at=datetime(2026, 11, 15, 10, 0, 0),
         final_output_at=datetime(2026, 11, 15, 10, 0, 5),
         ended_at=None, human_wait_seconds=0.0, messages=messages, subtasks=(),
-        tool_records=(), artifacts=artifacts, summary="完成", error=error,
+        tool_records=tool_records, artifacts=artifacts, summary="完成", error=error,
         recalled_memory_ids=(), memory_updates=(), memory_errors=(),
     )
+
+
+def make_record(agent_id, tool_name, arguments, status, data, error=None):
+    """一条工具记录：action_id 递增，保证记录互不相等且顺序稳定。"""
+    make_record.seq += 1
+    action = f"action-{make_record.seq}"
+    request = ToolRequest("t", "s", action, agent_id, tool_name, arguments)
+    result = ToolResult("t", action, status, data, error=error)
+    return ToolRecord(
+        request, result, datetime(2026, 11, 15, 10, 0, 1), datetime(2026, 11, 15, 10, 0, 2),
+    )
+
+
+make_record.seq = 0
+
+
+def capture_quality_input(messages=(), tool_records=(), artifacts=(), store=None, **evaluator_options):
+    """用捕获型评审跑一次质量检查，返回 (评审收到的产物与背景文本, 用户输入)。"""
+    captured = {}
+
+    def judge(goal, user_inputs, artifacts_text, expected):
+        captured["user_inputs"] = user_inputs
+        captured["artifacts"] = artifacts_text
+        return True, "已捕获"
+
+    RealEvaluator(judge=judge, **evaluator_options).evaluate_case(
+        EvaluationCase("c", "目标", (
+            Criterion("q", "质量评估", "goal", "quality_llm", {"focus": "software"}),
+        )),
+        make_completed_run(messages=messages, tool_records=tool_records, artifacts=artifacts),
+        read_from(store or {}),
+    )
+    return captured
 
 
 def test_quality_llm_display_only():
@@ -566,9 +604,221 @@ def test_quality_context_artifacts_first():
     assert blob.index(marker) < blob.index("群聊与工具证据")  # 产物在背景上下文之前
     assert "不属于本任务交付" in blob  # 交付权威性声明在输入中
     history_lines = [line for line in blob.splitlines() if line.startswith("chief_editor:")]
-    assert history_lines and all(len(line) <= 250 for line in history_lines)  # 每条历史已截断
+    # 群聊取最近的：只装下最新的几条，每条完整（不再按 200 字符截断），装不下的写明条数。
+    assert "第39部分" in history_lines[0] and "第38部分" in history_lines[1]  # 最近的在前
+    assert all(len(line) > 250 for line in history_lines) and len(history_lines) < 40
+    assert "条更早的消息因长度上限未展示" in blob
     assert result.checks[0].passed  # judge 判定通过（仅展示）
     assert not result.goal_passed  # 无机械检查项时不构成 goal 通过，质量判定不影响
+
+
+def test_quality_budget_estimates_tokens():
+    # token 估算按字符类别计：英文字符约 0.3，中文字符约 0.6。
+    assert estimate_tokens("a" * 10) == 3
+    assert estimate_tokens("中" * 10) == 6
+    assert estimate_tokens("a" * 10 + "中" * 10) == 9
+    assert estimate_tokens("") == 0
+
+
+def test_quality_budget_allocates_fairly():
+    assert allocate([10, 100, 100], 500) == [10, 100, 100]  # 放得下：全量
+    assert allocate([10, 100, 100], 120) == [10, 55, 55]    # 小文件全量，余额让给大文件
+    assert allocate([200, 300], 100) == [50, 50]            # 放不下：在放不下的文件间均分额度
+    assert allocate([5, 7], 1) == [0, 0]                    # 额度不足：都不展示
+    assert allocate([], 10) == []
+
+
+def test_quality_input_dedupes_identical_copies():
+    # 内容相同的副本只送一次；不可读的产物不参与去重。
+    unique = dedupe([
+        ArtifactText("tasks/t/app.py", "print(1)"),
+        ArtifactText("handoffs/a/app.py", "print(1)"),
+        ArtifactText("tasks/t/README.md", "# 说明"),
+    ])
+    assert [(file.name, copies) for file, copies in unique] == [
+        ("tasks/t/app.py", ["handoffs/a/app.py"]), ("tasks/t/README.md", []),
+    ]
+    unreadable = dedupe([ArtifactText("a.md", None, "拒绝"), ArtifactText("b.md", None, "拒绝")])
+    assert [file.name for file, _ in unreadable] == ["a.md", "b.md"]
+    assert all(not copies for _, copies in unreadable)
+
+
+def test_quality_artifacts_sent_in_full_when_they_fit():
+    # 回归：单文件不再有 6000 字符上限，放得下就送全文。
+    body = "def create_claim():\n    return 409\n" * 700   # 22400 字符
+    sections = artifact_sections([ArtifactText("app.py", body)], 48000)
+    assert sections == [f"### app.py\n{body}"]
+
+
+def test_quality_artifacts_clipped_with_notice_when_over_budget():
+    # 放不下：小文件全文，大文件按剩余额度截断并写明比例，副本只提一次，总量不超预算。
+    big, small = "x" * 30000, "y" * 300
+    sections = artifact_sections([
+        ArtifactText("big.py", big), ArtifactText("handoffs/a/big.py", big), ArtifactText("small.py", small),
+    ], 6000)
+    assert f"### small.py\n{small}" in sections
+    assert sum("x" * 1000 in section for section in sections) == 1   # 大文件只展示一份
+    assert sum("handoffs/a/big.py 与 big.py 内容相同，不重复展示" in section for section in sections) == 1
+    clipped = next(section for section in sections if section.startswith("### big.py"))
+    assert big not in clipped and "共 30000 字符" in clipped and "不能认定通过" in clipped
+    assert sum(estimate_tokens(section) for section in sections) <= 6000
+
+
+def test_quality_execution_records_keep_last_executed_with_counts():
+    # 同一成员、工具、目标只写最后一次实际执行的结果，其余各次以计数注明；被拒不算执行。
+    lines = execution_records([
+        make_record("dev", "test_browser", {"app_id": "dev-1", "cases": "[]"}, "succeeded",
+                    {"browser": {"status": "passed", "cases": []}}),
+        make_record("dev", "test_browser", {"app_id": "dev-1", "cases": '[{"name": "r1"}]'}, "denied", {},
+                    "每条用例必须包含实际页面断言"),
+        make_record("dev", "test_browser", {"app_id": "dev-1", "cases": '[{"name": "r1"}]'}, "failed",
+                    {"browser": {"status": "failed", "cases": []}}, "实际页面检查未通过。"),
+        make_record("dev", "test_browser", {"app_id": "dev-1", "cases": '[{"name": "r1"}]'}, "succeeded",
+                    {"browser": {"status": "passed", "page_errors": [], "request_errors": [],
+                                 "cases": [{"status": "passed", "assertions": 2}, {"status": "passed", "assertions": 3}]}}),
+        make_record("release", "test_browser", {"app_id": "prod", "cases": '[{"name": "r4"}]'}, "denied", {},
+                    "正式实例不允许浏览器动作"),
+        make_record("release", "test_browser", {"app_id": "prod", "cases": '[{"name": "r4"}]'}, "denied", {},
+                    "正式实例不允许浏览器动作"),
+        make_record("qa", "test_script", {"test_file": "test_app.py"}, "failed", {}, "[WinError 2] 找不到文件"),
+        make_record("qa", "test_script", {"test_file": "test_app.py"}, "succeeded",
+                    {"tests_run": 17, "tests_passed": 17, "tests_failed": 0, "tests_errors": 0}),
+    ])
+    assert lines == [
+        "dev × test_browser × dev-1：成功：页面检查通过，2 个用例，其中 2 个带断言（此前 3 次：只读观察×1、失败×1、被拒×1）",
+        "release × test_browser × prod：全部 2 次被拒（未执行）：正式实例不允许浏览器动作",
+        "qa × test_script × test_app.py：成功：17/17 项测试通过（此前 1 次：失败×1）",
+    ]
+
+
+def test_quality_records_survive_long_chat():
+    # 回归：同群续作的长群聊挤不掉执行记录；执行记录排在群聊之前，装不下的群聊写明条数。
+    chat = tuple(Message(f"m{i}", "conv", "qa", "QA 状态：我的工作区仍为空。" * 12) for i in range(40))
+    records = (make_record("qa", "test_script", {"test_file": "test_app.py"}, "succeeded",
+                           {"tests_run": 17, "tests_passed": 17, "tests_failed": 0, "tests_errors": 0}),)
+    blob = capture_quality_input(messages=chat, tool_records=records)["artifacts"]
+    assert "qa × test_script × test_app.py：成功：17/17 项测试通过" in blob
+    assert blob.index("17/17 项测试通过") < blob.index("qa: QA 状态")  # 执行记录在群聊之前
+    assert "条更早的消息因长度上限未展示" in blob
+
+
+def test_quality_chat_most_recent_first_and_report_whole():
+    # 群聊取最近的：协调者的最终报告完整送达（原先每条截 200 字符），更早的消息排在其后；
+    # 用户消息已在"用户输入"中全量送出，群聊里不重复。
+    report = "已结束：" + "结论有据可查。" * 80   # 484 字符
+    captured = capture_quality_input(messages=(
+        Message("m0", "conv", USER_ID, "请把报告写清楚"),
+        Message("m1", "conv", "dev", "最早的进度"),
+        Message("m2", "conv", "lead", report),
+    ))
+    blob = captured["artifacts"]
+    assert report in blob
+    assert blob.index(report) < blob.index("dev: 最早的进度")
+    assert captured["user_inputs"] == ["请把报告写清楚"]
+    assert "user: 请把报告写清楚" not in blob
+
+
+def test_quality_budget_override():
+    # 输入预算：构造参数 > 环境变量 > 默认值；非法值回落默认。
+    from evaluation import service
+    name = service.QUALITY_BUDGET_ENV
+    previous = os.environ.get(name)
+    try:
+        os.environ[name] = "12345"
+        assert RealEvaluator().max_input_tokens == 12345
+        assert RealEvaluator(max_input_tokens=999).max_input_tokens == 999
+        os.environ[name] = "abc"
+        assert RealEvaluator().max_input_tokens == service.QUALITY_MAX_INPUT_TOKENS
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+    assert RealEvaluator().max_input_tokens == service.QUALITY_MAX_INPUT_TOKENS
+
+
+def test_quality_input_stays_within_budget():
+    # 产物、执行记录、群聊都很长时按预算裁剪：合计不超预算（含小节之间的空行），且三类证据都留有份额。
+    records = tuple(
+        make_record("dev", "read_file", {"path": f"tasks/t/file{i}.py"}, "succeeded", {"text": "z" * 400})
+        for i in range(30)
+    )
+    chat = tuple(Message(f"m{i}", "conv", "dev", f"progress update {i} " + "detail " * 40) for i in range(60))
+    blob = capture_quality_input(
+        messages=chat, tool_records=records, artifacts=make_artifacts(),
+        store={"art-1": ("x" * 40000).encode("utf-8")}, max_input_tokens=1500,
+    )["artifacts"]
+    assert estimate_tokens("目标") + estimate_tokens(blob) <= 1500
+    assert "### report.md" in blob and "不能认定通过" in blob            # 产物按额度截断并明示
+    assert "dev × read_file × tasks/t/file29.py" in blob                 # 最新的执行记录保留
+    assert "组更早的执行记录因长度上限未展示" in blob
+    assert "dev: progress update 59" in blob and "条更早的消息因长度上限未展示" in blob
+
+
+def test_quality_input_within_budget_on_random_inputs():
+    # 固定种子的随机组合：产物、执行记录、群聊长短不一，预算有大有小，合计始终不超预算（含小节间的空行）。
+    # 前提是任务目标与用户输入远小于预算：它们始终全量送出，不参与裁剪。
+    rng = random.Random(20261213)
+    for budget in (1500, 3000, 48000):
+        for _ in range(60):
+            artifacts = tuple(ArtifactRef(f"a{index}", "dev", f"f{index}.txt", "text/plain") for index in range(rng.randint(0, 5)))
+            store = {ref.artifact_id: (rng.choice(("x", "中", "x中")) * rng.randint(0, 2500)).encode("utf-8") for ref in artifacts}
+            records = tuple(
+                make_record(rng.choice(("dev", "qa")), rng.choice(("read_file", "test_script")), {"path": f"p{index}"},
+                            rng.choice(("succeeded", "failed", "denied")),
+                            {"text": "y" * rng.randint(0, 600), "tests_run": 3, "tests_passed": 3})
+                for index in range(rng.randint(0, 12))
+            )
+            chat = tuple(
+                Message(f"m{index}", "conv", sender, ("说明" if sender == USER_ID else "detail ") * rng.randint(0, 300))
+                for index, sender in enumerate(rng.choice(("dev", "qa", "lead", USER_ID)) for _ in range(rng.randint(0, 30)))
+            )
+            blob = capture_quality_input(messages=chat, tool_records=records, artifacts=artifacts, store=store,
+                                         max_input_tokens=budget)["artifacts"]
+            assert estimate_tokens("目标") + estimate_tokens(blob) <= budget, (budget, blob[:200])
+
+
+def test_quality_artifact_sections_never_exceed_budget():
+    # 回归（验证报告 R5）：被截断的文件集合连续增大时，每多一个文件就多一份说明，循环不能设固定轮数。
+    files = [ArtifactText("big.py", "x" * 333331), ArtifactText("s2.py", "x" * 664), ArtifactText("s3.py", "x" * 618)]
+    for budget in (600, 601, 603, 700, 900, 2000):
+        sections = artifact_sections(files, budget)
+        assert sum(estimate_tokens(section) + SEPARATOR_TOKENS for section in sections) <= budget, budget
+    rng = random.Random(600)
+    for _ in range(300):
+        random_files = [ArtifactText(f"f{index}.py", "x" * rng.randint(0, 4000)) for index in range(rng.randint(1, 8))]
+        budget = rng.randint(200, 3000)
+        sections = artifact_sections(random_files + random_files[:1], budget)   # 末尾再放一个副本
+        assert sum(estimate_tokens(section) + SEPARATOR_TOKENS for section in sections) <= budget, budget
+
+
+def test_quality_unused_background_budget_goes_to_artifacts():
+    # 执行记录与群聊没用完的额度让给产物：没有记录和群聊时，产物可以用到接近全部预算。
+    body = ("x" * 10000).encode("utf-8")   # 约 3000 token
+    blob = capture_quality_input(artifacts=make_artifacts(), store={"art-1": body}, max_input_tokens=8000)["artifacts"]
+    assert "### report.md\n" + body.decode("utf-8") in blob and "因长度上限" not in blob
+
+
+def test_quality_large_artifact_reaches_judge_end_to_end():
+    # 端到端回归：默认预算下，超过 6000 字符的产物全文送达，执行记录排在长群聊之前。
+    body = ("def create_claim():\n    return 409\n" * 700).encode("utf-8")   # 22400 字符
+    chat = tuple(Message(f"m{i}", "conv", "qa", "QA 状态：我的工作区仍为空。" * 12) for i in range(40))
+    records = (make_record("qa", "test_script", {"test_file": "test_app.py"}, "succeeded",
+                           {"tests_run": 17, "tests_passed": 17, "tests_failed": 0, "tests_errors": 0}),)
+    blob = capture_quality_input(messages=chat, tool_records=records, artifacts=make_artifacts(), store={"art-1": body})["artifacts"]
+    assert "### report.md\n" + body.decode("utf-8") in blob and "因长度上限仅展示前" not in blob
+    assert blob.index("17/17 项测试通过") < blob.index("qa: QA 状态")
+
+
+def test_quality_chat_newest_message_cut_with_notice():
+    # 最新一条单独放不下群聊额度时截断并注明；更早的消息省略并写明条数。
+    report = "结论有据可查。" * 900   # 6300 字符，约 3800 token，超过群聊额度 2000
+    blob = capture_quality_input(messages=(
+        Message("m0", "conv", "dev", "最早的进度"), Message("m1", "conv", "lead", report),
+    ))["artifacts"]
+    assert report not in blob and "（该消息因长度上限截断）" in blob
+    assert report[:3000] in blob   # 保留能放下的最长前缀
+    assert "（另有 1 条更早的消息因长度上限未展示）" in blob and "dev: 最早的进度" not in blob
 
 
 def main():
