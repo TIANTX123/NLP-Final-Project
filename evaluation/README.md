@@ -66,7 +66,7 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 ## 验收条件自动生成
 
-`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` 为任意已结束任务构造默认验收条件：`task_completed` 机械完成判定 + `quality_llm` 质量评审（仅展示，不参与 `goal_passed` 与子任务计数），`focus` 复用 Mid_Test 装载器的关键词归类，`title` 缺省取 `case_id`。应用内「自动评估」一键按钮（`streamlit_app.py` 的"按验收条件检查"）即基于此，无需手写验收条件 JSON；需要自定义 artifact 级机械规则时仍可用手写 JSON 表单覆盖。
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` 为任意已结束任务构造默认验收条件：`task_completed` 机械完成判定 + `quality_llm` 质量评审（仅展示，不参与 `goal_passed` 与子任务计数），`focus` 复用 Mid_Test 装载器的关键词归类，`title` 缺省取 `case_id`。`quality_criterion(case_id, goal, *, title=None)` 单独返回其中的质量评审判据，页面「质量评估（LLM）」的按需评审（见下节）即基于它；`auto_case` 供整套运行入口与离线自检使用。需要自定义 artifact 级机械规则时仍可用手写 JSON 表单覆盖。
 
 ```python
 from evaluation.auto_criteria import auto_case
@@ -170,7 +170,7 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 ## Auto acceptance criteria
 
-`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` builds default acceptance criteria for any finished task: `task_completed` mechanical completion + `quality_llm` display-only quality review (excluded from `goal_passed` and subtask counting), with `focus` classified by the same keywords as the Mid_Test loader; `title` defaults to `case_id`. The app's one-click "Auto Evaluation" button (the per-task acceptance expander in `streamlit_app.py`) is built on it — no hand-written criteria JSON; the manual JSON form remains available for custom artifact-level mechanical rules.
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` builds default acceptance criteria for any finished task: `task_completed` mechanical completion + `quality_llm` display-only quality review (excluded from `goal_passed` and subtask counting), with `focus` classified by the same keywords as the Mid_Test loader; `title` defaults to `case_id`. `quality_criterion(case_id, goal, *, title=None)` returns just the quality-review criterion; the page's on-demand “质量评估（LLM）” review (next section) is built on it, while `auto_case` serves the whole-suite entry and the offline self-check. The manual JSON form remains available for custom artifact-level mechanical rules.
 
 ```python
 from evaluation.auto_criteria import auto_case
