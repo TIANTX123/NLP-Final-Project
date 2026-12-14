@@ -140,6 +140,9 @@ MAX_ADVANCE_ROUNDS = 20
 # 判定词表只增不改：机械规则 + 质量规则（仅展示）。
 QUALITY_RULES = frozenset({"quality_llm"})
 
+# 质量评审未能完成（评审器失败）时的证据前缀：与“评审未通过”区分，供落盘记录判定“评估未完成”。
+QUALITY_UNAVAILABLE_PREFIX = "质量评估未完成："
+
 QUALITY_API_BASE = "https://api.deepseek.com"
 QUALITY_MODEL = "deepseek-chat"
 QUALITY_TIMEOUT_SECONDS = 60.0
@@ -417,5 +420,5 @@ class RealEvaluator:
                 run.goal, user_inputs, "\n\n".join(sections), criterion.expected,
             )
         except Exception as error:  # judge 是外部依赖，任何失败都降级为未通过
-            return False, f"质量评估未完成：{error}"
+            return False, f"{QUALITY_UNAVAILABLE_PREFIX}{error}"
         return passed, evidence
