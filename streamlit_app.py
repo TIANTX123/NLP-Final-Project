@@ -11,8 +11,9 @@ import streamlit as st
 
 from contracts import HumanReply, ToolRequest
 from uuid import uuid4
-from evaluation.auto_criteria import auto_case
 from evaluation.metrics import collect_metrics, save_metrics
+from evaluation.panel import program_check_summary
+from evaluation.quality import evaluate_quality, load_quality, quality_status_html
 from evaluation.service import Criterion, EvaluationCase
 from workflow.bootstrap import USER, build_runtime, update_team
 from workflow.intake import message_text, interpret_message
@@ -315,12 +316,22 @@ def show_artifacts(runtime, run):
 
 def show_metrics(runtime, run):
     report = collect_metrics(runtime, run.task_id)
-    completed = report['subtasks_passed']
-    total = report['subtasks_total']
     left, right = st.columns(2)
-    left.metric("任务完成率 · 程序检查", f"{completed / total:.0%}" if total else "不适用",
-                help="自动核对已有测试、正式启动和明确的文件规则；失败及未验证项保留在分母。不调用额外模型，不要求人工确认。")
-    left.caption(f"程序检查通过{completed}/{total}项；执行结束{report['subtasks_executed']}项，待验证{report['subtasks_unverified']}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
+    left.markdown(f"**程序核查通过率**：{program_check_summary(report)['value']}")
+    text, action = left.columns([2, 1])
+    quality = load_quality(runtime, run.task_id)
+    if quality is None:
+        text.markdown("**质量评估（LLM）**")
+    else:
+        text.markdown(f"**质量评估（LLM）**：{quality_status_html(quality)}", unsafe_allow_html=True)
+    if action.button("评估质量" if quality is None else "重新评估", key="quality-" + run.task_id):
+        try:
+            with st.spinner("正在评估质量…"):
+                evaluate_quality(runtime, run.task_id)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            st.session_state.record_warning = f"质量评估暂未保存：{error}；任务成果已保留。"
+        st.rerun()
+    left.caption(f"执行结束{report['subtasks_executed']}项，待验证{report['subtasks_unverified']}项；总体目标：" + {'passed':'验收通过','failed':'未通过','unverified':'待验证'}[report['goal_status']])
     seconds = report['elapsed_seconds']
     right.metric("执行时间", f"{seconds:.1f}秒" if seconds is not None else "未生成最终输出")
     right.caption(f"含人工等待{report['human_wait_seconds']:.1f}秒" +
@@ -330,9 +341,12 @@ def show_metrics(runtime, run):
                if item.group_id == group and item.status in FINISHED_TASKS]
     done = sum(item['goal_status'] == 'passed' for item in reports)
     waiting = sum(item['goal_status'] == 'unverified' for item in reports)
-    st.caption(f"本会话总体目标完成率：{done}/{len(reports)}（{done/len(reports):.0%}），其中{waiting}项待验证。")
+    st.caption(f"本会话总体目标验收：{done}/{len(reports)} 通过" + (f"，其中{waiting}项待验证。" if waiting else "。"))
     with st.expander("查看验收依据"):
-        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。")
+        if quality is not None:
+            st.markdown(f"**质量评估（LLM）**：{quality_status_html(quality)}", unsafe_allow_html=True)
+            st.caption(quality['evidence'])
+        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。没有适用检查且未验证的子任务不计入通过率，单独注明。")
         if report['subtask_checks']:st.dataframe(report['subtask_checks'],hide_index=True)
         if report['checks']:st.dataframe(report['checks'],hide_index=True)
         else:st.write("尚无明确的总体目标判定规则；不推断整体质量通过。")
@@ -414,11 +428,7 @@ def show_run(runtime, task_id):
                            mime="application/json", key="run-" + task_id)
     if run.status in FINISHED_TASKS:
         with st.expander("按验收条件检查"):
-            st.caption("任务结束状态不等于质量合格。可一键自动评估（完成状态机械判定 + LLM 质量评审，质量结果仅展示），或填写明确条件做规则检查。")
-            if st.button("自动评估（完成状态 + LLM 质量）", key="auto-eval-" + task_id):
-                st.session_state.evaluations[task_id] = runtime.evaluator.evaluate_case(
-                    auto_case(task_id, run.goal), run, runtime.services.local_tools.read_evidence)
-                st.rerun()
+            st.caption("任务结束状态不等于质量合格。可填写明确条件做规则检查。")
             with st.form("evaluate-" + task_id):
                 raw = st.text_area("验收条件JSON数组", "[]", key="criteria-" + task_id,
                     help='示例：[{"criterion_id":"file","description":"报告存在","scope":"goal",'
