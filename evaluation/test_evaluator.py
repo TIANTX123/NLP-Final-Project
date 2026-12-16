@@ -5,10 +5,12 @@
 也兼容 pytest 收集。全部用例离线：workflow 用假实现，不发网络请求。
 """
 
+import json
 import os
 import random
 import sys
 import tempfile
+import types
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,6 +22,8 @@ from contracts import (
 )
 from evaluation.auto_criteria import auto_case
 from evaluation.mid_test import load_mid_test
+from evaluation.panel import program_check_summary
+from evaluation.quality import evaluate_quality, load_quality, quality_status_html
 from evaluation.quality_input import (
     SEPARATOR_TOKENS, ArtifactText, allocate, artifact_sections, dedupe, estimate_tokens, execution_records,
 )
@@ -819,6 +823,177 @@ def test_quality_chat_newest_message_cut_with_notice():
     assert report not in blob and "（该消息因长度上限截断）" in blob
     assert report[:3000] in blob   # 保留能放下的最长前缀
     assert "（另有 1 条更早的消息因长度上限未展示）" in blob and "dev: 最早的进度" not in blob
+
+
+def make_quality_runtime(root, evaluator):
+    """假 runtime：workflow 只回 make_completed_run，evaluator 可注入，root 为临时目录。"""
+    run = make_completed_run(artifacts=make_artifacts())
+    return types.SimpleNamespace(
+        workflow=types.SimpleNamespace(get_run=lambda task_id: run),
+        evaluator=evaluator,
+        services=types.SimpleNamespace(
+            local_tools=types.SimpleNamespace(
+                read_evidence=read_from({"art-1": "报告正文".encode("utf-8")}),
+            ),
+        ),
+        root=Path(root),
+    )
+
+
+def test_program_check_summary():
+    # 面板第一行的展示口径：只换算展示，不改 metrics.json 字段。
+    assert program_check_summary({"subtask_checks": []}) == dict(
+        value="不适用", passed=0, counted=0, unchecked=0, total=0,
+    )
+    summary = program_check_summary({"subtask_checks": [dict(status="unverified", checks=[]) for _ in range(3)]})
+    assert summary["value"] == "无程序核查"
+    assert (summary["passed"], summary["counted"], summary["unchecked"], summary["total"]) == (0, 0, 3, 3)
+    checked = dict(status="passed", checks=[dict(kind="script_test", status="passed")])
+    summary = program_check_summary({"subtask_checks": [
+        checked, dict(status="unverified", checks=[]), dict(status="unverified", checks=[]),
+    ]})
+    assert summary["value"] == "1/1（100%），另 2 项无程序核查"
+    summary = program_check_summary({"subtask_checks": [
+        dict(status="passed", checks=[dict(kind="x")]),
+        dict(status="passed", checks=[dict(kind="x")]),
+        dict(status="failed", checks=[dict(kind="x")]),
+    ]})
+    assert summary["value"] == "2/3（67%）"
+    summary = program_check_summary({"subtask_checks": [checked, dict(status="failed", checks=[])]})
+    assert summary["value"] == "1/2（50%）"   # failed 子任务即使没有检查项也计入分母
+    summary = program_check_summary({"subtask_checks": [checked, dict(status="unverified", checks=[dict(kind="x")])]})
+    assert summary["value"] == "1/2（50%）"   # unverified 但有检查项：计入分母、不算无程序核查
+    assert summary["counted"] == 2 and summary["unchecked"] == 0 and summary["total"] == 2
+    # 传 run：跑过核查类工具但没出结论（checks 为空）的子任务留在分母。
+    checked_row = dict(subtask_id="s", agent_id="rel", status="passed", checks=[dict(kind="x")])
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]})
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # 不传 run：无法区分，一律按无程序核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "unverified"}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # web_readiness 返回 unverified：跑过核查，计入分母
+    assert summary["unchecked"] == 0 and summary["counted"] == 2
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "passed"}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # web_readiness 返回 passed 且 checks 为空：同样计入分母
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "test_browser", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "passed", "cases": []}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # test_browser 没带回 cases：也算跑过核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("other", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "unverified"}}),
+    )))
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # (subtask_id, agent_id) 不匹配：仍算无程序核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "run_script", {"script": "python app.py"}, "succeeded", {}),
+    )))
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # run_script 不生成检查项：不算跑过核查
+
+
+def test_evaluate_quality_records_verdict():
+    # 点击时评审一次：描述前缀被去掉，记录落盘 tasks/<task_id>/quality.json，load_quality 读回一致。
+    with tempfile.TemporaryDirectory() as tmp:
+        captured = {}
+
+        def judge(goal, user_inputs, artifacts, expected):
+            captured["goal"] = goal
+            return True, "成稿与目标相符"
+
+        runtime = make_quality_runtime(Path(tmp), RealEvaluator(judge=judge))
+        record = evaluate_quality(runtime, "t")
+        assert record["task_id"] == "t" and record["assessed_at"]
+        assert record["status"] == "passed" and record["evidence"] == "成稿与目标相符"
+        assert captured["goal"] == runtime.workflow.get_run("t").goal  # 评审输入取 run.goal
+        assert (Path(tmp) / "tasks" / "t" / "quality.json").exists()
+        assert load_quality(runtime, "t") == record
+        runtime = make_quality_runtime(
+            Path(tmp), RealEvaluator(judge=lambda *args: (False, "风险结论缺少依据")),
+        )
+        record = evaluate_quality(runtime, "t")
+        assert record["status"] == "failed" and record["evidence"] == "风险结论缺少依据"
+
+
+def test_evaluate_quality_failures_are_unavailable():
+    # 评审器任何失败都降级为 unavailable（fail-soft，不向外抛），仍落盘记录。
+    with tempfile.TemporaryDirectory() as tmp:
+        def broken(goal, user_inputs, artifacts, expected):
+            raise RuntimeError("未配置 DEEPSEEK_API_KEY")
+
+        record = evaluate_quality(make_quality_runtime(Path(tmp), RealEvaluator(judge=broken)), "t")
+        assert record["status"] == "unavailable"
+        assert record["evidence"].startswith("质量评估未完成：")
+
+        class ExplodingEvaluator:
+            def evaluate_case(self, case, run, read_evidence):
+                raise ValueError("未知判定规则：quality_llm")
+
+        record = evaluate_quality(make_quality_runtime(Path(tmp), ExplodingEvaluator()), "t")
+        assert record["status"] == "unavailable"
+        assert record["evidence"].startswith("质量评估未完成：")
+        assert "不支持" in record["evidence"]   # 没有 quality_verdict 方法：按不支持质量评审降级
+
+        class BoomingEvaluator:
+            def quality_verdict(self, criterion, run, read_evidence):
+                raise ValueError("boom")
+
+        record = evaluate_quality(make_quality_runtime(Path(tmp), BoomingEvaluator()), "t")
+        assert record["status"] == "unavailable"
+        assert record["evidence"].startswith("质量评估未完成：")
+
+
+def test_evaluate_quality_does_not_infer_status_from_evidence():
+    # 三态由 quality_verdict 直接返回：judge 判 failed 时，证据即使以“质量评估未完成：”开头
+    # 也保持 failed，原文落盘，不被改判 unavailable 或剥掉前缀。
+    with tempfile.TemporaryDirectory() as tmp:
+        record = evaluate_quality(make_quality_runtime(
+            Path(tmp),
+            RealEvaluator(judge=lambda *args: (False, "质量评估未完成：产物被截断，无法判断")),
+        ), "t")
+        assert record["status"] == "failed"
+        assert record["evidence"] == "质量评估未完成：产物被截断，无法判断"
+
+
+def test_load_quality_rejects_bad_records():
+    # 文件不存在、非法 JSON、task_id 不匹配、status 超出词表 → 一律 None。
+    with tempfile.TemporaryDirectory() as tmp:
+        runtime = make_quality_runtime(
+            Path(tmp), RealEvaluator(judge=lambda *args: (True, "成稿与目标相符")),
+        )
+        directory = Path(tmp) / "tasks" / "t"
+        path = directory / "quality.json"
+        assert load_quality(runtime, "t") is None   # 文件不存在
+        directory.mkdir(parents=True)
+        path.write_text("不是 JSON", encoding="utf-8")
+        assert load_quality(runtime, "t") is None   # 内容不是合法 JSON
+        record = evaluate_quality(runtime, "t")
+        path.write_text(json.dumps({**record, "task_id": "other"}, ensure_ascii=False), encoding="utf-8")
+        assert load_quality(runtime, "t") is None   # task_id 不匹配
+        path.write_text(json.dumps({**record, "status": "maybe"}, ensure_ascii=False), encoding="utf-8")
+        assert load_quality(runtime, "t") is None   # status 不在词表
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        assert load_quality(runtime, "t") == record
+
+
+def test_quality_status_html():
+    # 状态 HTML 只含固定词表与颜色，不含评审证据。
+    record = dict(task_id="t", status="passed", evidence="不该出现在状态里的依据",
+                  assessed_at="2026-11-15T10:00:00+00:00")
+    html = quality_status_html(record)
+    assert "通过" in html and "#1f8f4e" in html
+    assert "不该出现在状态里的依据" not in html
 
 
 def main():

@@ -66,7 +66,7 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 ## 验收条件自动生成
 
-`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` 为任意已结束任务构造默认验收条件：`task_completed` 机械完成判定 + `quality_llm` 质量评审（仅展示，不参与 `goal_passed` 与子任务计数），`focus` 复用 Mid_Test 装载器的关键词归类，`title` 缺省取 `case_id`。应用内「自动评估」一键按钮（`streamlit_app.py` 的"按验收条件检查"）即基于此，无需手写验收条件 JSON；需要自定义 artifact 级机械规则时仍可用手写 JSON 表单覆盖。
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` 为任意已结束任务构造默认验收条件：`task_completed` 机械完成判定 + `quality_llm` 质量评审（仅展示，不参与 `goal_passed` 与子任务计数），`focus` 复用 Mid_Test 装载器的关键词归类，`title` 缺省取 `case_id`。`quality_criterion(case_id, goal, *, title=None)` 单独返回其中的质量评审判据，页面「质量评估（LLM）」的按需评审（见下节）即基于它；`auto_case` 目前只用于离线自检，尚无生产调用方，页面的按需评审只用 `quality_criterion`。需要自定义 artifact 级机械规则时仍可用手写 JSON 表单覆盖。
 
 ```python
 from evaluation.auto_criteria import auto_case
@@ -75,6 +75,11 @@ from evaluation.service import RealEvaluator
 case = auto_case(task_id, run.goal)
 result = RealEvaluator().evaluate_case(case, run, read_evidence)
 ```
+
+## 面板汇总与按需质量评审
+
+- `evaluation/panel.py:program_check_summary(report, run=None)` 把 `collect_metrics` 返回的报告换算成面板第一行的程序核查汇总（`dict(value, passed, counted, unchecked, total)`）：没有委派子任务显示「不适用」；没有任何子任务带可适用的程序核查显示「无程序核查」；否则显示「通过数/计入数（百分比）」，有未被核查的子任务时追加「，另 N 项无程序核查」。执行失败（`status` 为 `failed`）的子任务、以及跑过核查类工具（`test_script` / `test_browser` / `html_readiness` / `web_readiness`）但没有得出结论的子任务即使没有检查项也计入分母；只有从未运行核查类工具且未验证（`checks` 为空且 `status` 为 `unverified`）的子任务才算无程序核查、不计入分母。不传 `run` 时无法区分「跑过核查但没出结论」与「从未跑过核查」，一律按无程序核查处理。纯函数：不读文件、不调用模型、不落盘，传入 `run` 时只读取它的工具记录；只改变展示，不改变 metrics.json 的任何字段。
+- `evaluation/quality.py` 提供按需质量评审：`evaluate_quality(runtime, task_id)` 只在页面显式点击时运行一次模型评审（复用 `quality_llm` 规则与 `RealEvaluator(judge=...)` 注入点），结果以三态落盘 `tasks/<task_id>/quality.json`——passed（通过）/ failed（未通过）/ unavailable（评估未完成）；三态由 `RealEvaluator.quality_verdict` 直接返回，不从证据文本反推，评审器抛出任何异常时降级为 unavailable 落盘，不向外抛；`load_quality(runtime, task_id)` 读取已落盘记录，文件缺失、不可读、非法 JSON 或内容不符（`task_id` 不匹配、`status` 不在词表、`evidence` 不是字符串）时返回 `None`；`quality_status_html(record)` 输出状态文字的 HTML 片段（固定词表与颜色，不含评审证据）。评审结果只写入 quality.json，不进入 metrics.json，不影响程序核查与总体目标判定。
 
 ## 环境说明（复现环境）
 
@@ -91,7 +96,7 @@ result = RealEvaluator().evaluate_case(case, run, read_evidence)
 
 | 命令 | 网络 | 说明 |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | 离线 | 35 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径）、auto_case 自动判据（形状与 focus 归类、端到端展示语义）、质量上下文装配（产物优先、群聊仅作背景排在产物之后）、质量输入预算（token 估算、均分额度、副本只送一次、放得下送全文、超预算截断并明示、执行记录归并、长群聊挤不掉执行记录、群聊最近在前且最终报告完整、预算覆盖、超预算时各段合计不超预算、随机组合下合计不超预算、被截断文件连续增多时不超预算、没用完的背景额度让给产物、端到端全文送达、最新一条单独放不下时截断并注明） |
+| `python -m evaluation.test_evaluator` | 离线 | 41 项：参与者约定、名单回退链、rosters 分组与同群续作、启动失败保留分母、判定规则（含 `task_completed` 与 `quality_llm` 的展示语义）、质量评审注入与 fail-closed、权限错误降级、goal 需 completed、缺最终输出、summarize 的 None 分母、未知规则隔离、Mid_Test 装载器（同构临时目录，不依赖真实测试集路径）、auto_case 自动判据（形状与 focus 归类、端到端展示语义）、质量上下文装配（产物优先、群聊仅作背景排在产物之后）、质量输入预算（token 估算、均分额度、副本只送一次、放得下送全文、超预算截断并明示、执行记录归并、长群聊挤不掉执行记录、群聊最近在前且最终报告完整、预算覆盖、超预算时各段合计不超预算、随机组合下合计不超预算、被截断文件连续增多时不超预算、没用完的背景额度让给产物、端到端全文送达、最新一条单独放不下时截断并注明）、面板程序核查汇总（展示口径、不改 metrics.json）、按需质量评审记录（落盘 quality.json 三态、评审器异常降级、坏记录拒绝、状态 HTML、证据文本不影响三态判定） |
 
 兼容 pytest 收集。
 
@@ -165,7 +170,7 @@ summary = RealEvaluator().run_suite(cases, workflow, read_evidence, answer_reque
 
 ## Auto acceptance criteria
 
-`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` builds default acceptance criteria for any finished task: `task_completed` mechanical completion + `quality_llm` display-only quality review (excluded from `goal_passed` and subtask counting), with `focus` classified by the same keywords as the Mid_Test loader; `title` defaults to `case_id`. The app's one-click "Auto Evaluation" button (the per-task acceptance expander in `streamlit_app.py`) is built on it — no hand-written criteria JSON; the manual JSON form remains available for custom artifact-level mechanical rules.
+`evaluation/auto_criteria.py:auto_case(case_id, goal, *, title=None)` builds default acceptance criteria for any finished task: `task_completed` mechanical completion + `quality_llm` display-only quality review (excluded from `goal_passed` and subtask counting), with `focus` classified by the same keywords as the Mid_Test loader; `title` defaults to `case_id`. `quality_criterion(case_id, goal, *, title=None)` returns just the quality-review criterion; the page's on-demand “质量评估（LLM）” review (next section) is built on it, while `auto_case` is currently used only by the offline self-check and has no production callers — the page's on-demand review uses only `quality_criterion`. The manual JSON form remains available for custom artifact-level mechanical rules.
 
 ```python
 from evaluation.auto_criteria import auto_case
@@ -174,6 +179,11 @@ from evaluation.service import RealEvaluator
 case = auto_case(task_id, run.goal)
 result = RealEvaluator().evaluate_case(case, run, read_evidence)
 ```
+
+## Panel summary and on-demand quality review
+
+- `evaluation/panel.py:program_check_summary(report, run=None)` converts the report returned by `collect_metrics` into the panel's first-line program-check summary (`dict(value, passed, counted, unchecked, total)`): no delegated subtasks → “不适用” (not applicable); no subtask with an applicable program check → “无程序核查” (no program check); otherwise “通过数/计入数（百分比）” (passed/counted (percent)), and when some subtasks were not checked, “，另 N 项无程序核查” (N more without a program check) is appended. Failed subtasks (`status` = `failed`) and subtasks that ran a check tool (`test_script` / `test_browser` / `html_readiness` / `web_readiness`) without reaching a verdict stay in the denominator even without checks; only subtasks that never ran a check tool and are unverified (`checks` empty and `status` = `unverified`) count as unchecked and leave the denominator. Without `run` the two cases cannot be told apart, so everything is treated as having no program check. Pure function: no file reads, no model calls, no disk writes — when `run` is given it only reads its tool records; display only — it never changes any field of metrics.json.
+- `evaluation/quality.py` provides the on-demand quality review: `evaluate_quality(runtime, task_id)` runs the model review exactly once, only when the page is explicitly clicked (reusing the `quality_llm` rule and the `RealEvaluator(judge=...)` injection point), and persists a three-state record to `tasks/<task_id>/quality.json` — passed / failed / unavailable; the three states are returned directly by `RealEvaluator.quality_verdict`, never inferred from the evidence text, and any exception from the evaluator degrades to unavailable without propagating; `load_quality(runtime, task_id)` reads the persisted record and returns `None` when the file is missing, unreadable, invalid JSON, or its content does not match (`task_id` mismatch, `status` outside the vocabulary, `evidence` not a string); `quality_status_html(record)` renders the status text as an HTML fragment (fixed vocabulary and colors, no review evidence). Review results only go to quality.json — never into metrics.json, and they do not affect program checks or the overall goal verdict.
 
 ## Environment (reproduction)
 
@@ -190,6 +200,6 @@ result = RealEvaluator().evaluate_case(case, run, read_evidence)
 
 | Command | Network | Coverage |
 | --- | --- | --- |
-| `python -m evaluation.test_evaluator` | offline | 35 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path), auto_case defaults (shape & focus classification, end-to-end display semantics), quality context assembly (artifacts first, chat as background after them), quality input budget (token estimation, equal sharing of allowance, identical copies sent once, full text when it fits, clipping with an explicit notice when it does not, execution-record grouping, long chat never evicts execution records, chat most-recent-first with the final report whole, budget override, sections stay within budget when over budget, also under random inputs and when clipped files keep increasing, unused background allowance goes to artifacts, end-to-end full delivery, newest message clipped with a note when it alone does not fit) |
+| `python -m evaluation.test_evaluator` | offline | 41 checks: participant conventions, roster fallback chain, rosters grouping and same-group continuation, start-failure denominator preservation, rule set (including `task_completed` and `quality_llm` display semantics), judge injection and fail-closed behavior, permission-error degradation, goal requires completed, missing final output, summarize None denominators, unknown-rule isolation, Mid_Test loader (synthetic temp directory — no dependency on the real test-set path), auto_case defaults (shape & focus classification, end-to-end display semantics), quality context assembly (artifacts first, chat as background after them), quality input budget (token estimation, equal sharing of allowance, identical copies sent once, full text when it fits, clipping with an explicit notice when it does not, execution-record grouping, long chat never evicts execution records, chat most-recent-first with the final report whole, budget override, sections stay within budget when over budget, also under random inputs and when clipped files keep increasing, unused background allowance goes to artifacts, end-to-end full delivery, newest message clipped with a note when it alone does not fit), panel program-check summary (display-only, metrics.json untouched), on-demand quality review records (three-state persistence to quality.json, evaluator failures degrade to unavailable, malformed records rejected, status HTML, evidence text does not affect the three-state verdict) |
 
 Collectable by pytest.

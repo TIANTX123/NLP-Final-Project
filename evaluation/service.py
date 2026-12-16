@@ -140,6 +140,9 @@ MAX_ADVANCE_ROUNDS = 20
 # 判定词表只增不改：机械规则 + 质量规则（仅展示）。
 QUALITY_RULES = frozenset({"quality_llm"})
 
+# 质量评审未能完成（评审器失败）时的证据前缀：与“评审未通过”区分，供落盘记录判定“评估未完成”。
+QUALITY_UNAVAILABLE_PREFIX = "质量评估未完成："
+
 QUALITY_API_BASE = "https://api.deepseek.com"
 QUALITY_MODEL = "deepseek-chat"
 QUALITY_TIMEOUT_SECONDS = 60.0
@@ -384,8 +387,12 @@ class RealEvaluator:
             return text in content, "内容包含预期文本" if text in content else "内容不含预期文本"
         raise ValueError(f"未知判定规则：{rule}")
 
-    def _quality_check(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[bool, str]:
-        # 质量评估失败 fail-closed：该检查记未通过，机械判定与整体指标不受影响。
+    def quality_verdict(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[str, str]:
+        """质量评审的三态结论 (status, evidence)：passed / failed / unavailable。
+
+        评审器失败（未配置密钥、超时、响应无法解析等）记 unavailable，证据以
+        QUALITY_UNAVAILABLE_PREFIX 开头，不抛出。status 只由执行路径决定，不从证据文本反推。
+        """
         # 输入按优先级装配：执行记录（每组只留最后一次实际执行）与群聊（最近的在前）先按各自上限
         # 装好，同群续作的历史再长也挤不掉执行证据；产物（副本只送一次，放得下则全文）拿剩余额度的全部。
         try:
@@ -416,6 +423,11 @@ class RealEvaluator:
             passed, evidence = self._judge(
                 run.goal, user_inputs, "\n\n".join(sections), criterion.expected,
             )
-        except Exception as error:  # judge 是外部依赖，任何失败都降级为未通过
-            return False, f"质量评估未完成：{error}"
-        return passed, evidence
+        except Exception as error:  # judge 是外部依赖，任何失败都降级为未完成
+            return "unavailable", f"{QUALITY_UNAVAILABLE_PREFIX}{error}"
+        return ("passed" if passed else "failed"), evidence
+
+    def _quality_check(self, criterion: Criterion, run: TaskRun, read_evidence: ReadEvidence) -> tuple[bool, str]:
+        # 质量评估失败 fail-closed：该检查记未通过，机械判定与整体指标不受影响。
+        status, evidence = self.quality_verdict(criterion, run, read_evidence)
+        return status == "passed", evidence
