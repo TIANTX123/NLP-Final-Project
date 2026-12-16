@@ -118,7 +118,7 @@ Git默认可以本地提交；推送需在现有.env中另配NLP_GIT_REPOSITORY_
 
 ### 仅本地自动统计
 
-页面使用“程序核查通过率”，比例为通过适用程序检查的子任务数/计入的子任务数：执行失败的子任务计入；没有适用检查且未验证的子任务不计入，单独注明“另 N 项无程序核查”，全部如此时显示“无程序核查”；无子任务时显示不适用。导出的metrics.json口径不变，未验证项仍在分母。每个子任务的checks列出检查范围，不能把脚本测试通过解释为前端业务全部正确，也不能把文件存在解释为内容质量通过。
+页面使用“程序核查通过率”，比例为通过适用程序检查的子任务数/计入的子任务数。执行失败的子任务、以及运行过核查类工具（test_script、test_browser、html_readiness、web_readiness）但没有得出结论的子任务都计入；只有从未运行核查类工具且未验证的子任务不计入，单独注明“另 N 项无程序核查”，全部如此时显示“无程序核查”；无子任务时显示不适用。导出的metrics.json口径不变，未验证项仍在分母，所以下载文件里的比例可能与面板不同。每个子任务的checks列出检查范围，不能把脚本测试通过解释为前端业务全部正确，也不能把文件存在解释为内容质量通过。
 
 统计只读取已有记录和明确文件证据，不增加DeepSeek请求、不重跑浏览器或工具，不修改执行时间口径。旧人工确认保留在会话中但不再计入通过数。业务歧义澄清和关键操作授权保持原样，这两类人工交互不属于指标验收。
 
@@ -173,7 +173,7 @@ Build nlp-c-app:local and nlp-c-git:local with the commands above, then use the 
 
 Set NLP_GIT_REPOSITORY_URL, NLP_GIT_USERNAME and NLP_GIT_TOKEN only in ignored local configuration to enable approved pushes. The internal HTTPS test does not publish to GitHub. Search uses the existing DeepSeek implementation first (DEEPSEEK_API_KEY), then SerpAPI, ddgs and Wikipedia. Missing-key providers are skipped, and the first nonempty result stops fallback. SerpAPI is optional: add SERPAPI_API_KEY to the project-root .env and restart the service. Existing process variables take precedence, then agents/.env, then root .env for missing values.
 
-Finished tasks show the program-check pass rate and elapsed time, with executed and unverified counts listed separately. Subtasks that failed count in the rate; subtasks with no applicable check stay unverified and are listed separately instead of lowering it, and a task with no applicable check shows “无程序核查”. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified automatically, without manual confirmation controls. No model review runs by default: clicking “评估质量” runs D's quality review once and stores it in tasks/<task_id>/quality.json for display only, outside the program-check rate and goal acceptance. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.
+Finished tasks show the program-check pass rate and elapsed time, with executed and unverified counts listed separately. Subtasks that failed, or that ran a check tool without a conclusive result, count in the rate. Only subtasks that never ran a check tool stay unverified and are listed separately instead of lowering it; a task with no such check anywhere shows “无程序核查”. The exported metrics.json is unchanged (unverified items stay in its denominator), so its rate can differ from the panel. Goal acceptance uses recorded criteria and evidence; unresolved functional checks remain unverified automatically, without manual confirmation controls. No model review runs by default: clicking “评估质量” runs D's quality review once and stores it in tasks/<task_id>/quality.json for display only, outside the program-check rate and goal acceptance. Per-task metrics.json and same-conversation summary metrics.json are saved automatically. Acceptance settings survive session restoration. Legacy metadata is backed up before migration; old code must not directly open upgraded active databases.
 
 ## Browser acceptance
 

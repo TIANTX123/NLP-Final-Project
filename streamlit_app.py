@@ -317,7 +317,7 @@ def show_artifacts(runtime, run):
 def show_metrics(runtime, run):
     report = collect_metrics(runtime, run.task_id)
     left, right = st.columns(2)
-    left.markdown(f"**程序核查通过率**：{program_check_summary(report)['value']}")
+    left.markdown(f"**程序核查通过率**：{program_check_summary(report, run)['value']}")
     text, action = left.columns([2, 1])
     quality = load_quality(runtime, run.task_id)
     if quality is None:
@@ -346,10 +346,11 @@ def show_metrics(runtime, run):
         if quality is not None:
             st.markdown(f"**质量评估（LLM）**：{quality_status_html(quality)}", unsafe_allow_html=True)
             st.caption(quality['evidence'])
-        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。没有适用检查且未验证的子任务不计入通过率，单独注明。")
+        st.caption("仅用本地程序核对已有证据，不新增模型调用，也不重新运行工具。程序检查通过只说明所列规则满足；内容质量和未覆盖功能不据此推断。证据不足自动记为未验证，不需要逐项人工确认。从未运行核查且未验证的子任务不计入通过率，单独注明；运行过核查但没有得出结论的仍计入。")
         if report['subtask_checks']:st.dataframe(report['subtask_checks'],hide_index=True)
         if report['checks']:st.dataframe(report['checks'],hide_index=True)
         else:st.write("尚无明确的总体目标判定规则；不推断整体质量通过。")
+        st.caption("下载文件为导出口径：未验证项仍在分母，比例可能与面板不同。")
         st.download_button("下载任务指标", json.dumps(report, ensure_ascii=False, indent=2),
             file_name=f"{run.task_id}-metrics.json", mime="application/json", key='metrics-' + run.task_id)
 
