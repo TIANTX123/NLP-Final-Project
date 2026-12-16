@@ -864,6 +864,43 @@ def test_program_check_summary():
     summary = program_check_summary({"subtask_checks": [checked, dict(status="unverified", checks=[dict(kind="x")])]})
     assert summary["value"] == "1/2（50%）"   # unverified 但有检查项：计入分母、不算无程序核查
     assert summary["counted"] == 2 and summary["unchecked"] == 0 and summary["total"] == 2
+    # 传 run：跑过核查类工具但没出结论（checks 为空）的子任务留在分母。
+    checked_row = dict(subtask_id="s", agent_id="rel", status="passed", checks=[dict(kind="x")])
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]})
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # 不传 run：无法区分，一律按无程序核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "unverified"}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # web_readiness 返回 unverified：跑过核查，计入分母
+    assert summary["unchecked"] == 0 and summary["counted"] == 2
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "passed"}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # web_readiness 返回 passed 且 checks 为空：同样计入分母
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "test_browser", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "passed", "cases": []}}),
+    )))
+    assert summary["value"] == "1/2（50%）"   # test_browser 没带回 cases：也算跑过核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("other", "web_readiness", {"app_id": "local-test"}, "succeeded", {"browser": {"status": "unverified"}}),
+    )))
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # (subtask_id, agent_id) 不匹配：仍算无程序核查
+    summary = program_check_summary({"subtask_checks": [
+        checked_row, dict(subtask_id="s", agent_id="rel", status="unverified", checks=[]),
+    ]}, make_completed_run(tool_records=(
+        make_record("rel", "run_script", {"script": "python app.py"}, "succeeded", {}),
+    )))
+    assert summary["value"] == "1/1（100%），另 1 项无程序核查"   # run_script 不生成检查项：不算跑过核查
 
 
 def test_evaluate_quality_records_verdict():
@@ -906,6 +943,27 @@ def test_evaluate_quality_failures_are_unavailable():
         record = evaluate_quality(make_quality_runtime(Path(tmp), ExplodingEvaluator()), "t")
         assert record["status"] == "unavailable"
         assert record["evidence"].startswith("质量评估未完成：")
+        assert "不支持" in record["evidence"]   # 没有 quality_verdict 方法：按不支持质量评审降级
+
+        class BoomingEvaluator:
+            def quality_verdict(self, criterion, run, read_evidence):
+                raise ValueError("boom")
+
+        record = evaluate_quality(make_quality_runtime(Path(tmp), BoomingEvaluator()), "t")
+        assert record["status"] == "unavailable"
+        assert record["evidence"].startswith("质量评估未完成：")
+
+
+def test_evaluate_quality_does_not_infer_status_from_evidence():
+    # 三态由 quality_verdict 直接返回：judge 判 failed 时，证据即使以“质量评估未完成：”开头
+    # 也保持 failed，原文落盘，不被改判 unavailable 或剥掉前缀。
+    with tempfile.TemporaryDirectory() as tmp:
+        record = evaluate_quality(make_quality_runtime(
+            Path(tmp),
+            RealEvaluator(judge=lambda *args: (False, "质量评估未完成：产物被截断，无法判断")),
+        ), "t")
+        assert record["status"] == "failed"
+        assert record["evidence"] == "质量评估未完成：产物被截断，无法判断"
 
 
 def test_load_quality_rejects_bad_records():

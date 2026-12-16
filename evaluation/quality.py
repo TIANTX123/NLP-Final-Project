@@ -2,7 +2,8 @@
 
 评审结果不进入 metrics.json，不影响程序核查与总体目标判定；评审只在页面
 显式点击时运行一次。记录为三态：passed（通过）/ failed（未通过）/
-unavailable（评估未完成：评审器抛出任何异常时降级落盘，不向外抛）。
+unavailable（评估未完成）；三态由 RealEvaluator.quality_verdict 直接返回，
+不从证据文本反推，评审器抛出任何异常时降级落盘，不向外抛。
 """
 
 import json
@@ -10,7 +11,7 @@ from datetime import datetime, timezone
 
 from evaluation.auto_criteria import quality_criterion
 from evaluation.metrics import _write
-from evaluation.service import QUALITY_UNAVAILABLE_PREFIX, EvaluationCase
+from evaluation.service import QUALITY_UNAVAILABLE_PREFIX
 
 # 状态 → 面板文字与颜色：只含固定词表，不含评审证据。
 QUALITY_LABELS = {"passed": "通过", "failed": "未通过", "unavailable": "评估未完成"}
@@ -20,31 +21,19 @@ QUALITY_COLORS = {"passed": "#1f8f4e", "failed": "#c43c3c", "unavailable": "#b77
 def evaluate_quality(runtime, task_id):
     """运行一次 LLM 质量评审，写入 tasks/<task_id>/quality.json 并返回记录。
 
-    复用 quality_llm 规则的输入装配与注入评审器。evaluate_case 抛出任何异常时
-    降级为 unavailable（不向外抛）；写盘失败（OSError）向外抛。
+    三态结论 (status, evidence) 由 RealEvaluator.quality_verdict 直接返回，
+    不从证据文本反推。评审器不支持质量评审或抛出任何异常时降级为 unavailable
+    （不向外抛）；写盘失败（OSError）向外抛。
     """
     run = runtime.workflow.get_run(task_id)
     criterion = quality_criterion(task_id, run.goal)
+    verdict = getattr(runtime.evaluator, "quality_verdict", None)
     try:
-        case = EvaluationCase(task_id, run.goal, (criterion,))
-        check = runtime.evaluator.evaluate_case(
-            case, run, runtime.services.local_tools.read_evidence,
-        ).checks[0]
+        if verdict is None:
+            raise RuntimeError("当前评审器不支持质量评审（quality_llm）。")
+        status, evidence = verdict(criterion, run, runtime.services.local_tools.read_evidence)
     except Exception as error:  # noqa: BLE001 — 评审器是外部依赖，任何失败都降级为未完成
-        status = "unavailable"
-        evidence = f"{QUALITY_UNAVAILABLE_PREFIX}{error}"
-    else:
-        # 证据带“描述：”前缀，去掉后即纯评审证据。
-        prefix = f"{criterion.description}："
-        evidence = check.evidence
-        if evidence.startswith(prefix):
-            evidence = evidence[len(prefix):]
-        if check.passed:
-            status = "passed"
-        elif evidence.startswith(QUALITY_UNAVAILABLE_PREFIX):
-            status = "unavailable"
-        else:
-            status = "failed"
+        status, evidence = "unavailable", f"{QUALITY_UNAVAILABLE_PREFIX}{error}"
     record = dict(
         task_id=task_id, status=status, evidence=evidence,
         assessed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
