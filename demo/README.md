@@ -7,7 +7,7 @@
 ```powershell
 Set-Location -LiteralPath 'xxx'
 $python = 'xxx'
-& $python -m streamlit run .\streamlit_app.py
+& $python -m streamlit run .\demo\streamlit_app.py
 ```
 
 ## 逐项验证
@@ -48,7 +48,7 @@ Run the commands below in PowerShell and open the local address printed in the t
 ```powershell
 Set-Location -LiteralPath 'xxx'
 $python = 'xxx'
-& $python -m streamlit run .\streamlit_app.py
+& $python -m streamlit run .\demo\streamlit_app.py
 ```
 
 ## Check each feature

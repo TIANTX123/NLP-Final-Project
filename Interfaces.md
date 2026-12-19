@@ -129,6 +129,43 @@
 
 ---
 
+
+## v2实现补充（公共v1协议不变）
+
+| 接口/数据 | 当前接入 |
+| --- | --- |
+| agents.compose_task_outcome_summary | workflow/runtime.py:start_task注入同组最近两项摘要；保留文件归属，私聊答复不自动并入群摘要 |
+| local_tools/services.py:create_services | 新增可选app_runner，原runner/git_runner保留；workflow/bootstrap.py:assemble_services按本机镜像和可信配置组装 |
+| LocalTools工具目录 | 新增list_files、reuse_artifact和.json/.csv文件；脚本按任务或files清单打包 |
+| 应用工具 | start_app(app_id,script,files?)、app_status(app_id)、stop_app(app_id)、export_app_data(app_id,path,output)；返回ToolResult，URL位于data，导出文件位于artifacts |
+| CServices.external_tools(delegate) | 返回GitToolsAdapter；Git参数以实时ToolSpec为准，搜索下载继续委托D |
+| Git批准 | A的_wait对git_push调用prepare_approval；submit_reply认证答复后调用record_reply；只执行保存的原ToolRequest |
+| workflow/bootstrap.py:rebind_services | 恢复会话或变更角色时重建C和Git适配器，复用相同存储根目录 |
+| evaluation/metrics.py | collect_metrics(runtime,task_id)返回指标；save_metrics保存单任务及会话汇总；仅用本地规则自动统计，旧人工确认字段保留兼容但不计为通过 |
+| 验收条件 | intake返回值仍可按原四项解包，附acceptance元数据；workflow.acceptance按task_id保存description/rule/expected；不能机械验证的项为manual |
+
+子任务完成率由本地程序自动检查；completed只记为执行结束，不自动通过，旧人工确认也不计为通过。开发按真实脚本测试、浏览器操作按实际断言、发布按登记的正式启动与页面就绪记录检查；文件只检查明确给出的路径和文本规则。各子任务独立核验，不混用同一Agent其他子任务的结果。总体目标比例按有证据的验收结果统计，待验证项仍保留在分母。D的quality_llm为可选辅助评审；不自动触发模型或重跑任务。
+
+
+### 应用身份和正式部署约束
+
+同一会话支持多个应用。workflow/applications.py:ApplicationTools包装LocalTools，不改公共Protocol。协调者调用register_application(name,publisher_id,existing_app_id?)创建固定应用身份和运行编号；续作由入口application元数据绑定原application_id，只有登记发布者可启动/停止正式实例。未登记实例必须start_app(...,purpose="test")，测试地址不作为正式入口。list_applications返回当前群登记及旧实例元信息。旧实例接管须真实用户批准，不复制或合并业务数据。登记和任务绑定随session.json保存，恢复后仍校验。目标不明确时先澄清，不默认为最后一个应用。发布者离开团队时拒绝隐式改换数据归属。
+
+首次登记补充：入口误标mode=none时，若当前群没有正式登记或旧数据实例，协调者的首次register_application可建立新身份；当前任务显式启动的测试实例不阻挡首次正式登记。已有应用的续作仍不能重复登记。真实用户对同一登记action_id的明确批准可授权新建，模型文字声明不能替代批准；旧数据接管仍走原审批规则。
+
+### 网页检查和验收证据
+
+| 接口/数据 | 输入与输出 |
+| --- | --- |
+| workflow/applications.py:ApplicationTools中的test_browser工具 | 输入app_id、cases(JSON数组字符串)。后端从C的app_status获取本执行者的真实本机地址，不能由模型输入任意URL。返回ToolResult.data.browser。非空cases仅允许独立测试实例，正式应用只允许空数组观察。 |
+| cases | 每项name、可选criterion_ids(当前任务验收项编号字符串数组)、steps。动作支持fill/select/click/reload/assert_text/assert_count，以及assert_response(path,method,status)。响应断言只允许200-499，并须配合本用例页面断言；预期4xx单独记入expected_responses，未声明4xx、5xx、连接失败和页面错误仍判失败。除reload外需selector；填值、选择、文本断言及数量断言需value。每例至少有一条断言，最多8例、合计35步。 |
+| evaluation/browser_checks.py:browser_check | 接收可信本机url或独立html、cases，启动受限的独立浏览器进程，返回status、syntax、page_errors、request_errors、controls、cases等实际结果。passed仅证明执行的检查通过；unverified表示检查未完成；非HTML首页为not_applicable。 |
+| web_readiness / html_readiness | A生成的检查记录，不是模型可调用的伪造证明。正式应用启动后检查实际URL；独立HTML交付检查不可变产物。运行记录传给B用于修复，并用于指标计算。只观察不能证明预约等交互通过。 |
+| evaluation/evidence.py | 从真实ToolRecord提取浏览器或脚本测试证据；Agent的finish声明不充当测试结果。workflow.verification_overrides仅为旧会话兼容保留，不参与自动统计；HTML检查缓存仍随session.json保存。 |
+| evaluation/metrics.py:collect_metrics | 除原字段外返回subtasks_executed、subtasks_unverified、subtask_checks。assessment_method固定为local_rules；subtask_checks中的checks列出适用规则和结果。subtasks_passed为本地检查通过数量；失败和待验证项保留在subtasks_total分母。网页应用不能仅因Python/HTTP测试通过而计为前端通过。 |
+
+有语法错误、运行错误或一直加载的页面不能以completed正式宣称可用；无法修复或检查未完成时如实部分交付。浏览器用例只证明实际断言覆盖的内容，不自动证明整个应用正确。本轮没有加入测试版本与发布版本的强绑定，也没有迁移历史业务数据。
+
 # Module Interface Agreement v1
 
 This agreement documents the interfaces and shared data types defined in the current Python skeleton. Function_Interface.md shows how those interfaces connect for each feature. The CLI, task workflow, and service implementations are pending.
@@ -257,3 +294,28 @@ This agreement documents the interfaces and shared data types defined in the cur
 - Tools and artifacts. A validates arguments and approval requirements against `ToolSpec`. C controls sandbox access and file handoffs. D uses C's `WorkspaceAccess` for files and commands. C and D define the concrete tool names, arguments, and result fields through these interfaces.
 - Memory. C recalls and updates experience by `agent_id`. A sends relevant execution results to C and passes recalled memories to B for decisions.
 - Evaluation. D checks actual evidence against the test criteria and reports goal and subtask completion rates separately. Elapsed time runs from assignment to final output. Human waiting time is tracked separately. Retain failure evidence when there is no final output.
+
+## v2 implementation additions (public v1 protocols unchanged)
+
+The A runtime injects B's structured continuation summaries, excluding private replies. C adds list_files, reuse_artifact, JSON/CSV and app lifecycle tools. create_services accepts optional app_runner; assemble_services/rebind_services bind available Docker backends without changing Workflow or contracts. App URLs are ToolResult.data, exports are artifacts. GitToolsAdapter replaces legacy D Git handlers: A calls prepare_approval and record_reply, then executes the frozen ToolRequest. Uncertain writes require read-only reconciliation.
+
+evaluation/metrics.py collects and saves per-task and conversation metrics. Intake keeps its four unpackable values and attaches acceptance metadata; workflow.acceptance is persisted by task_id. Completed delegated-step status is only an execution counter. The displayed subtask completion rate uses local rules only: real script tests, browser assertions, registered production startup/readiness, and explicit artifact path/text conditions. Historical human flags do not count. Results stay scoped to the actual subtask; unverified steps remain in the denominator. Uncheckable content remains unverified; quality_llm is opt-in and never runs implicitly during rendering.
+
+### Application identity and production deployment
+
+ApplicationTools wraps LocalTools with a per-application registry. The coordinator registers a unique publisher and fixed runtime ID; task application metadata binds upgrades to that ID. Other starts must explicitly use purpose="test" and independent data. Tests/legacy instances are not production links. Adopting an existing instance requires an authenticated user approval, preserves its owner and data, and never merges records automatically. Registry/bindings survive session restore. Ambiguous application targets are clarified; removed publishers are not silently replaced.
+
+First registration: when intake returns mode=none for an empty group with no old data instances, the coordinator's first explicit registration can create a new identity. Current-task purpose=test instances do not block it. Existing-app continuations still cannot re-register. An authenticated approval bound to that exact registration action_id can authorize a new application; model claims cannot. Legacy adoption retains its original approval requirements.
+
+### Browser checks and acceptance evidence
+
+| Interface/data | Inputs and outputs |
+| --- | --- |
+| workflow/applications.py:ApplicationTools test_browser tool | Takes app_id and cases (a JSON-array string); C app_status supplies the caller-owned local URL. The model cannot supply an arbitrary URL. Returns ToolResult.data.browser. Nonempty cases are restricted to independent test instances; production accepts observation with an empty array only. |
+| cases | Each case has name, optional criterion_ids (current criterion index strings), and steps. Allowed actions: fill/select/click/reload/assert_text/assert_count and assert_response(path,method,status). Response assertions allow 200-499 and require a page assertion in the same case. Expected 4xx entries go to expected_responses; undeclared 4xx, all 5xx, connection failures and page errors still fail. All except reload require selector; input/selection/text/count assertions require value. At least one assertion per case, at most 8 cases and 35 steps total. |
+| evaluation/browser_checks.py:browser_check | Takes a trusted local url or standalone html, plus cases. A bounded, isolated browser process returns status, syntax, page_errors, request_errors, controls and cases. passed means only the executed checks passed; unverified means incomplete; a non-HTML root is not_applicable. |
+| web_readiness / html_readiness | Trusted runtime-generated records, not model-callable evidence. Production startup checks the served URL; standalone HTML delivery checks its immutable artifact. Records feed B repair decisions and metrics. Observation alone does not verify business interactions. |
+| evaluation/evidence.py | Extracts browser/script evidence from actual ToolRecord entries. Finish declarations are not test evidence. workflow.verification_overrides is retained only for old-session compatibility and is ignored by automatic metrics. HTML check caches survive session restoration. |
+| evaluation/metrics.py:collect_metrics | Adds subtasks_executed, subtasks_unverified and subtask_checks. assessment_method is local_rules; each subtask_checks row includes the applicable checks. subtasks_passed counts local-rule passes; failed/unverified steps remain in subtasks_total. Python/HTTP tests alone do not certify an application frontend. |
+
+Syntax/runtime errors or a stuck loading state prevent a usable-page completion claim. Unresolved or unavailable checks require an honest partial delivery. Assertions certify only their actual coverage. Test-to-release version binding and historical business-data migration are outside this change.
